@@ -1,0 +1,73 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/linlay/error-hub-server/internal/gateway"
+	"github.com/linlay/error-hub-server/ui"
+)
+
+func main() {
+	syscall.Umask(0077)
+	addr := os.Getenv("ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:8188"
+	}
+	dir := os.Getenv("DATA_DIR")
+	if dir == "" {
+		dir = "data"
+	}
+	cfg := gateway.Config{Dir: dir, MapsDir: os.Getenv("ERROR_MAPS_DIR"), InitialPassword: os.Getenv("INITIAL_ADMIN_PASSWORD"), Secure: os.Getenv("COOKIE_SECURE") == "true", UI: ui.Assets()}
+	for v := range strings.SplitSeq(os.Getenv("TRUSTED_PROXIES"), ",") {
+		if s := strings.TrimSpace(v); s != "" {
+			cfg.Proxies = append(cfg.Proxies, s)
+		}
+	}
+	app, err := gateway.Open(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer app.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	server := http.Server{Addr: addr, Handler: app.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				shutdown, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+				defer cancel()
+				if err := server.Shutdown(shutdown); err != nil {
+					log.Println(err)
+				}
+				return
+			case now := <-tick.C:
+				if err := app.Clean(ctx, now); err != nil {
+					log.Println("retention:", err)
+				}
+			}
+		}
+	}()
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("Error Hub listening at %s", ln.Addr())
+	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+	<-done
+}

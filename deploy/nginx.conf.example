@@ -1,0 +1,23 @@
+# 放在专用 HTTPS server 块中。仅允许管理网段访问控制台。
+# 示例适用于 Nginx 直接连接客户端，后端监听宿主机 127.0.0.1:8188。
+# 后端配置 COOKIE_SECURE=true，TRUSTED_PROXIES=127.0.0.1/32。
+# 容器部署请根据实际最后一跳调整可信地址。
+proxy_set_header Host $http_host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_cache off;
+access_log off;
+
+location ~ "^/api/(report/errors|v1/events|v1/projects/[0-9a-f]{32}/events)$" {
+    client_max_body_size 32k;
+    client_body_buffer_size 32k;
+    proxy_pass http://127.0.0.1:8188;
+}
+
+location / {
+    # 按实际情况加入管理网段。
+    allow 127.0.0.1;
+    allow ::1;
+    deny all;
+    proxy_pass http://127.0.0.1:8188;
+}

@@ -1,0 +1,37 @@
+# Local settings and credentials
+.DS_Store
+.env
+.env.*
+!.env.example
+initial-password.txt
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Runtime storage, including SQLite journals and backups
+data/
+*.sqlite*
+*.db
+*.db-*
+*.log
+
+# Private source maps and release archives
+*.map
+/error-maps/
+/release-maps/
+
+# Go and Vite build output
+/bin/
+/error-hub-server/error-hub
+/error-hub-server/error-hub.exe
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Test and coverage output
+*.test
+coverage.out
+coverage/
+playwright-report/
+test-results/

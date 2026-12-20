@@ -1,0 +1,14 @@
+services:
+  error-hub:
+    build: .
+    image: error-hub:0.1.0
+    environment:
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+    ports:
+      - "127.0.0.1:${ERROR_HUB_PORT:-8188}:8188"
+    volumes:
+      - error-hub-data:/data
+    restart: unless-stopped
+volumes:
+  error-hub-data:

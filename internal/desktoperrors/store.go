@@ -1,0 +1,185 @@
+package desktoperrors
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/linlay/error-hub-server/internal/store/schema"
+	_ "modernc.org/sqlite"
+)
+
+const (
+	maxEvents     = 50_000
+	deleteExpired = "DELETE FROM desktop_error_event WHERE occurred_at <= ?"
+)
+
+var ErrNotFound = errors.New("desktop error not found")
+
+type Store struct {
+	db      *sql.DB
+	service bool
+}
+
+func Open(ctx context.Context, path string) (*Store, error) { return OpenProject(ctx, path, false) }
+func OpenProject(ctx context.Context, path string, service bool) (*Store, error) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil, errors.New("desktop error database path required")
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &Store{db: db, service: service}
+	if err := s.init(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) init(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, schema.DesktopErrors)
+	if err != nil {
+		return err
+	}
+	return s.expire(ctx, time.Now())
+}
+
+// Expire on startup and access, including during periods without new reports.
+func (s *Store) expire(ctx context.Context, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, deleteExpired, now.Add(-retention).UnixMilli())
+	return err
+}
+
+func (s *Store) Record(ctx context.Context, data []byte, now time.Time) error {
+	r, err := DecodeReport(data, now)
+	if err != nil {
+		return err
+	}
+	return s.save(ctx, r, now)
+}
+func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
+	// Re-encode the validated public projection only. Never persist the request
+	// bytes, headers, IP address or the random device identifier.
+	detail, err := json.Marshal(r.Event)
+	if err != nil {
+		return err
+	}
+	device := sha256.Sum256([]byte(r.DeviceID))
+	id := r.issueID()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, deleteExpired, now.Add(-retention).UnixMilli()); err != nil {
+		return err
+	}
+	created, err := tx.ExecContext(ctx, `
+		INSERT INTO desktop_error_issue(id, brand, module, action, code, error_type)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+		id, r.Brand, r.Module, r.Action, r.Code, r.ErrorType)
+	if err != nil {
+		return err
+	}
+	if n, _ := created.RowsAffected(); n == 1 {
+		if _, err = tx.ExecContext(ctx, `UPDATE desktop_error_issue SET (status,resolved_at)=(SELECT status,resolved_at FROM issue_history WHERE issue_id=? ORDER BY seq DESC LIMIT 1) WHERE id=? AND EXISTS(SELECT 1 FROM issue_history WHERE issue_id=?)`, id, id, id); err != nil {
+			return err
+		}
+	}
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO desktop_error_event(event_id, issue_id, device_hash, occurred_at, version, platform, severity, detail)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING`,
+		r.EventID, id, device[:], r.OccurredAt, r.Version, r.Platform, r.Severity, string(detail))
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		// A duplicate may claim a different issue. Roll back even that new issue.
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO daily(day,total,fatal) VALUES(date(?/1000,'unixepoch'),1,?) ON CONFLICT(day) DO UPDATE SET total=total+1, fatal=fatal+excluded.fatal`, r.OccurredAt, r.Severity == "fatal"); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM daily WHERE day < date(?/1000,'unixepoch','-179 days')`, now.UnixMilli()); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO issue_history(issue_id,changed_at,actor,previous,status)
+ SELECT id,?,'system',status,'regressed' FROM desktop_error_issue WHERE id=? AND status='resolved' AND resolved_at<?`, now.UnixMilli(), id, r.OccurredAt); err != nil {
+		return err
+	}
+	// An offline client may deliver a previously unseen event after resolution.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE desktop_error_issue SET status = 'regressed', resolved_at = NULL
+		WHERE id = ? AND status = 'resolved' AND resolved_at < ?`, id, r.OccurredAt); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM desktop_error_event WHERE rowid IN (
+			SELECT rowid FROM desktop_error_event ORDER BY rowid
+			LIMIT MAX(0, (SELECT count(*) FROM desktop_error_event) - ?)
+		)`, maxEvents); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) SetStatus(ctx context.Context, id string, data []byte, now time.Time) (string, error) {
+	return s.ChangeStatus(ctx, id, data, now, "admin")
+}
+func (s *Store) ChangeStatus(ctx context.Context, id string, data []byte, now time.Time, actor string) (string, error) {
+	if !idPattern.MatchString(id) {
+		return "", ErrNotFound
+	}
+	status, err := DecodeStatus(data)
+	if err != nil {
+		return "", err
+	}
+	if err := s.expire(ctx, now); err != nil {
+		return "", err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var prev string
+	if err = tx.QueryRowContext(ctx, "SELECT status FROM desktop_error_issue WHERE id=?", id).Scan(&prev); errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	} else if err != nil {
+		return "", err
+	}
+	// Repeating the same PUT must not move the resolution boundary.
+	res, err := tx.ExecContext(ctx, `
+		UPDATE desktop_error_issue SET status = ?,
+			resolved_at = CASE WHEN ? = 'resolved' THEN coalesce(resolved_at, ?) END
+		WHERE id = ?`, status, status, now.UnixMilli(), id)
+	if err != nil {
+		return "", err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return "", err
+	}
+	if n == 0 {
+		return "", ErrNotFound
+	}
+	if prev != status {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO issue_history(issue_id,changed_at,actor,previous,status,resolved_at) SELECT id,?,?,?,status,resolved_at FROM desktop_error_issue WHERE id=?`, now.UnixMilli(), actor, prev, id); err != nil {
+			return "", err
+		}
+	}
+	return status, tx.Commit()
+}

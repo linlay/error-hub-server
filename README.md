@@ -1,0 +1,54 @@
+# Error Hub
+
+独立的错误收集与排查服务。Desktop 和内嵌 WebClient 可以匿名上报受限的异常事件，后端服务使用项目令牌上报结构化错误。管理台提供问题归组、版本筛选、趋势、样本、状态历史和可选的源码定位。首版面向单机部署。
+
+## 第一次使用
+
+在项目根目录执行以下命令。开发环境使用 macOS 或 Linux、Go 1.26、Node.js 22.12 或更高版本、npm 和 make。
+
+```sh
+make build
+./bin/error-hub
+```
+
+1. 打开 [本机管理台](http://127.0.0.1:8188/)，账号为 `admin`。首次启动会在 `data/initial-password.txt` 写入随机密码，权限为 0600。仅在本机查看，改密后请移除该文件。改密会注销该账号的全部会话。
+2. 创建项目，按名称和环境区分。例如为同一个服务分别创建 `staging` 与 `production` 两个项目。首次启动为空库，下面的预览来自自动测试。
+3. 桌面项目复制上报地址。服务端项目还须保存仅展示一次的令牌。接入说明给出了可直接试发的请求。若遗失令牌，在项目设置里轮换并更新发送端。
+4. 上报后点击“查看异常”，在详情里查看样本、调用位置和状态变化。需要分发查看权限时，可为成员创建限定在单个项目的只读账号。
+
+[管理台预览](plans/preview.png) · [手机预览](plans/preview-mobile.png) · [架构与迁移记录](plans/01-architecture.md) · [上报和管理 API](plans/02-api.md) · [源码定位归档](error-hub-server/internal/errormaps/README.md)
+
+## 管理台外观与操作
+
+- 点击登录框右上角的调色板，或登录后打开账号菜单，可以切换语言、背景主题和明暗模式。默认使用通透毛玻璃并跟随系统，也可选择中性平面、暖色纸感或蓝晒图纸。偏好保存在当前浏览器中。
+- 异常列表支持按事件编号、版本、级别和状态查询。在“更多筛选”中可按模块、平台等条件继续筛选。点击趋势图右上角可放大查看当前查询结果的每日分布。
+- 手机上点击右上角的菜单切换页面，在表格内左右滑动查看其他列。修改密码和退出登录位于账号菜单中。
+
+## 运行参数
+
+| 环境变量 | 默认值 | 用法 |
+| --- | --- | --- |
+| `ADDR` | `127.0.0.1:8188` | HTTP 监听地址 |
+| `DATA_DIR` | `data` | 相对路径从进程工作目录解析，部署时建议使用绝对路径 |
+| `INITIAL_ADMIN_PASSWORD` | 空 | 仅在没有账号时生效。传入 12 至 72 字节的初始密码会跳过密码文件生成，重启不会重置密码 |
+| `COOKIE_SECURE` | `false` | 使用 HTTPS 访问管理台时设为 `true` |
+| `TRUSTED_PROXIES` | 空 | 逗号分隔的最后一跳代理 CIDR，仅信任会覆盖 `X-Real-IP` 的代理。直接访问时留空 |
+| `ERROR_MAPS_DIR` | 空 | 桌面端源码映射私有目录的绝对路径，空值关闭。目录含项目 ID 层级，禁止符号链接 |
+
+生产接入应使用 HTTPS，限制管理端访问范围。参见 [Nginx 示例](deploy/nginx.conf.example)。不要把密码、令牌、数据库、用户日志或映射归档放进版本库。备份时先停服务，再完整复制数据目录并限制访问。源码映射独立备份。
+
+## 容器运行
+
+```sh
+docker compose up --build -d
+docker compose exec error-hub cat /data/initial-password.txt
+```
+
+第二条命令只在私有终端中用于首次登录。Compose 使用命名卷 `error-hub-data`，与直接运行时的本地数据目录相互独立。端口默认只发布到本机，可用 `ERROR_HUB_PORT` 更改。挂载映射时增加只读卷并在容器内配置 `ERROR_MAPS_DIR`。
+
+## 开发与验证
+
+- `make run` 构建 React 管理台并嵌入 Go 二进制后启动。运行时不需要 Node.js。
+- `make test` 运行 Go 竞态测试和静态检查。`make check` 还会构建并运行真实浏览器回归。测试使用临时目录和独立端口。
+- macOS 优先使用已安装的 Chrome。也可以设置 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`，或在已安装依赖的 `error-hub-website` 中执行 `npx playwright install chromium`。
+- 分开调试时，在 `error-hub-server` 中执行 `go run ./cmd/error-hub` 启动 API。在另一个终端进入 `error-hub-website`，运行 `npm ci` 和 `npm run dev`。Vite 将请求转发至本机 8188。请使用独立的开发数据目录。
