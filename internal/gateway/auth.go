@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"golang.org/x/crypto/bcrypt"
@@ -28,7 +29,17 @@ func current(r *http.Request) account { return r.Context().Value(accountKey{}).(
 
 var usernamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{2,39}$`)
 
-func validPassword(p string) bool { return len(p) >= 12 && len(p) <= 72 }
+const maxPasswordBytes = 72 // bcrypt input limit
+
+func validPassword(p string) bool {
+	return len(p) <= maxPasswordBytes && utf8.RuneCountInString(p) >= 8
+}
+
+// Earlier versions allowed passwords with fewer than eight multibyte characters.
+func matchesPassword(encoded []byte, p string) bool {
+	return len(p) <= maxPasswordBytes && bcrypt.CompareHashAndPassword(encoded, []byte(p)) == nil
+}
+
 func (h *Hub) bootstrap(password string) error {
 	var n int
 	if err := h.db.QueryRow("SELECT COUNT(*) FROM accounts").Scan(&n); err != nil || n > 0 {
@@ -51,7 +62,7 @@ func (h *Hub) bootstrap(password string) error {
 		}
 	}
 	if !validPassword(password) {
-		return errors.New("initial password must be 12–72 bytes")
+		return errors.New("initial password must be at least 8 characters and at most 72 bytes")
 	}
 	encoded, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
@@ -100,7 +111,7 @@ func (h *Hub) login(w http.ResponseWriter, r *http.Request) {
 	var u account
 	var encoded []byte
 	err := h.db.QueryRowContext(r.Context(), "SELECT username,project,password FROM accounts WHERE username=?", in.Username).Scan(&u.Username, &u.Project, &encoded)
-	if err != nil || !validPassword(in.Password) || bcrypt.CompareHashAndPassword(encoded, []byte(in.Password)) != nil {
+	if err != nil || !matchesPassword(encoded, in.Password) {
 		writeError(w, 401, "Invalid credentials")
 		return
 	}
@@ -144,7 +155,7 @@ func (h *Hub) password(w http.ResponseWriter, r *http.Request) {
 	}
 	user := current(r).Username
 	var old []byte
-	if !validPassword(in.New) || !validPassword(in.Old) || in.New == in.Old || h.db.QueryRow("SELECT password FROM accounts WHERE username=?", user).Scan(&old) != nil || bcrypt.CompareHashAndPassword(old, []byte(in.Old)) != nil {
+	if !validPassword(in.New) || in.New == in.Old || h.db.QueryRow("SELECT password FROM accounts WHERE username=?", user).Scan(&old) != nil || !matchesPassword(old, in.Old) {
 		writeError(w, 400, "Invalid password")
 		return
 	}

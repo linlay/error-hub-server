@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 type localClient struct {
@@ -58,6 +60,45 @@ func parseConnection(t *testing.T, body string) connection {
 		t.Fatal("invalid response")
 	}
 	return result
+}
+
+func TestPasswordLimits(t *testing.T) {
+	for _, tc := range []struct {
+		password string
+		valid    bool
+	}{
+		{"1234567", false},
+		{"12345678", true},
+		{"一二三四五六七", false},
+		{"一二三四五六七八", true},
+		{strings.Repeat("中", 24), true},
+		{strings.Repeat("中", 24) + "a", false},
+	} {
+		if validPassword(tc.password) != tc.valid {
+			t.Errorf("unexpected result for %q", tc.password)
+		}
+	}
+}
+
+func TestPasswordChangeFromLegacyAccount(t *testing.T) {
+	hub, err := Open(Config{Dir: t.TempDir(), Secure: true, InitialPassword: "12345678"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	// This four-character password met the previous 12-byte minimum.
+	legacy, err := bcrypt.GenerateFromPassword([]byte("一二三四"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.db.Exec("UPDATE accounts SET password=? WHERE username='admin'", legacy); err != nil {
+		t.Fatal(err)
+	}
+	client := localClient{t: t, h: hub.Handler()}
+	client.call("POST", "/admin/auth/login", `{"username":"admin","password":"一二三四"}`, 200)
+	client.call("PUT", "/admin/auth/password", `{"old":"一二三四","new":"1234567"}`, 400)
+	client.call("PUT", "/admin/auth/password", `{"old":"一二三四","new":"abcdefgh"}`, 204)
+	client.call("POST", "/admin/auth/login", `{"username":"admin","password":"abcdefgh"}`, 200)
 }
 
 func TestHubFullLifecycle(t *testing.T) {
