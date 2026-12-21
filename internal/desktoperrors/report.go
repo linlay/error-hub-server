@@ -31,7 +31,7 @@ var (
 	webPattern   = regexp.MustCompile(`^(js/(main|[0-9]{1,10}))\.[a-f0-9]{8}(\.chunk)?\.js$`)
 
 	// Limit untrusted client fields to fixed values, even for signed-in users.
-	brands     = []string{"zenmind", "cutej"}
+	brandID    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 	systems    = strings.Fields("darwin win32 linux ios android")
 	hosts      = strings.Fields("desktop browser mobile server")
 	processes  = strings.Fields("main renderer preload webclient worker service plugin gpu utility native")
@@ -132,19 +132,38 @@ type Account struct {
 
 var ErrAuthRequired = errors.New("authentication required")
 
-type envelope struct {
+type application struct{ Brand, Version, BuildID string }
+
+func (a *application) UnmarshalJSON(data []byte) error {
+	type plain application
+	return exactObject(data, "brand version buildId", (*plain)(a))
+}
+
+const envelopeFields = "eventId occurredAt requireAuth app runtime error breadcrumbs"
+
+type Envelope struct {
 	EventID     string          `json:"eventId"`
 	OccurredAt  int64           `json:"occurredAt"`
 	RequireAuth bool            `json:"requireAuth"`
-	App         json.RawMessage `json:"app"`
+	App         application     `json:"app"`
 	Runtime     json.RawMessage `json:"runtime"`
 	Error       json.RawMessage `json:"error"`
 	Breadcrumbs []string        `json:"breadcrumbs"`
 }
 
-func decodeReport(data []byte, id string, service bool, account *Account, now time.Time) (Report, error) {
-	var body envelope
-	if len(data) > MaxBytes || !idPattern.MatchString(id) || exactObject(data, "eventId occurredAt requireAuth app runtime error breadcrumbs", &body) != nil ||
+func ValidBrand(s string) bool { return brandID.MatchString(s) }
+
+func ParseEnvelope(data []byte) *Envelope {
+	var body Envelope
+	if len(data) > MaxBytes || exactObject(data, envelopeFields, &body) != nil {
+		return nil
+	}
+	return &body
+}
+
+func decodeReport(body *Envelope, id string, source Source, account *Account, now time.Time) (Report, error) {
+	service := source == Service
+	if body == nil || !idPattern.MatchString(id) ||
 		!idPattern.MatchString(body.EventID) || body.OccurredAt <= now.Add(-retention).UnixMilli() || body.OccurredAt > now.Add(5*time.Minute).UnixMilli() ||
 		body.Breadcrumbs == nil || len(body.Breadcrumbs) > 20 {
 		return Report{}, ErrInvalid
@@ -152,17 +171,17 @@ func decodeReport(data []byte, id string, service bool, account *Account, now ti
 	if body.RequireAuth && !service && account == nil {
 		return Report{}, ErrAuthRequired
 	}
-	var app struct{ Brand, Version, BuildID string }
+	app := body.App
 	var runtime struct{ Host, HostVersion, OS, Arch, Process string }
 	var failure struct {
 		Severity, Module, Action, Code, Type, Message string
 		Frames                                        []Frame
 	}
 	fields := "severity module action code type frames"
-	if service {
+	if source == Service {
 		fields += " message"
 	}
-	if exactObject(body.App, "brand version buildId", &app) != nil || exactObject(body.Runtime, "host hostVersion os arch process", &runtime) != nil ||
+	if exactObject(body.Runtime, "host hostVersion os arch process", &runtime) != nil ||
 		exactObject(body.Error, fields, &failure) != nil || !slices.Contains(hosts, runtime.Host) || !slices.Contains(systems, runtime.OS) ||
 		!slices.Contains([]string{"arm64", "x64", "amd64", "unknown"}, runtime.Arch) ||
 		(runtime.HostVersion != "" && !versionPattern.MatchString(runtime.HostVersion)) ||
@@ -181,21 +200,30 @@ func decodeReport(data []byte, id string, service bool, account *Account, now ti
 			Frames: failure.Frames, Breadcrumbs: body.Breadcrumbs,
 		},
 	}
+	if !service && !ValidBrand(r.Brand) {
+		return Report{}, ErrInvalid
+	}
+	if source == Platform || source == Mobile {
+		if account != nil || body.RequireAuth || !source.accept(&r.Event) {
+			return Report{}, ErrInvalid
+		}
+		return r, nil
+	}
 	if service {
 		if !validateService(&r.Event) {
 			return Report{}, ErrInvalid
 		}
 		return r, nil
 	}
-	if r.Brand == "" {
-		r.Brand = "zenmind"
-	}
 	r.AuthMode = "anonymous"
 	if account != nil {
 		r.AuthMode = "authenticated"
 		r.Account = account
 	}
-	if r.Host == "server" || !slices.Contains(brands, r.Brand) || !versionPattern.MatchString(r.Version) ||
+	if (source == Desktop && r.Process == "webclient") || (source == WebClient && (r.Process != "webclient" || r.Module != "agent-webclient")) {
+		return Report{}, ErrInvalid
+	}
+	if r.Host == "server" || !versionPattern.MatchString(r.Version) ||
 		(r.BuildID != "unknown" && !buildPattern.MatchString(r.BuildID)) ||
 		!slices.Contains(processes, r.Process) || !slices.Contains(modules, r.Module) ||
 		!slices.Contains(actions, r.Action) || !slices.Contains(codes, r.Code) ||
@@ -219,11 +247,19 @@ func decodeReport(data []byte, id string, service bool, account *Account, now ti
 	return r, nil
 }
 
-func (e Event) issueID() string {
+func (e Event) issueID(source Source) string {
 	key := strings.Join([]string{e.Brand, e.Process, e.Module, e.Action, e.Code}, "|")
+	if source == Mobile {
+		key += "|" + e.OS
+		if !strings.HasPrefix(e.Code, "DATABASE_") {
+			key += "|" + e.BuildID
+		}
+	}
 	// Only known business failures have a stable identity across call sites.
 	switch {
-	case e.Brand == "service":
+	case source == Platform && e.Code != "PANIC":
+	case source == Mobile && strings.HasPrefix(e.Code, "DATABASE_"):
+	case source == Service:
 		key += "|" + e.ErrorType
 	case slices.Contains([]string{"UPDATE_CHECKSUM_MISMATCH", "SERVICE_UNAVAILABLE", "AUTHENTICATION_FAILED", "PERMISSION_DENIED"}, e.Code):
 	default:

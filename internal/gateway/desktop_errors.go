@@ -160,8 +160,8 @@ func (s *Gateway) adminErrorDetail(ctx context.Context, detail *desktoperrors.De
 		for _, frame := range event.Frames {
 			frames = append(frames, errormaps.Frame{
 				Brand: event.Brand, Version: event.Version, BuildID: event.BuildID,
-				Process: event.Process,
-				File:    frame.File, Line: frame.Line, Column: frame.Column,
+				Process: event.Process, OS: event.OS,
+				File: frame.File, Line: frame.Line, Column: frame.Column,
 			})
 		}
 	}

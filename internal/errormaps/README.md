@@ -16,6 +16,9 @@
 
 ```text
 <root>/
+  mobile/<buildId>/
+    manifest.json
+    mobile/android.hbc.map  # iOS 构建只含 mobile/ios.hbc.map
   desktop/<buildId>/
     manifest.json
     dist-electron/main/index.js.map
@@ -35,11 +38,13 @@
 
 ## 归档发布
 
-从同一次正式构建取最终文件名和脚本摘要。只发布完整、不可覆盖的编号目录，先在私有暂存目录校验，再原子移入对应产品目录。保留受支持的全部构建，最后一次可能采集后至少再覆盖Desktop 7 天队列及服务端 30 天留存期。独立 WebClient 升级时保留旧编号。即使桌面编号为 `unknown`，WebClient 仍按自身编号定位。
+从同一次正式构建取最终文件名和脚本摘要。只发布完整、不可覆盖的编号目录，先在私有暂存目录校验，再原子移入对应产品目录。保留受支持的全部构建，最后一次可能采集后至少再覆盖客户端 24 小时队列及服务端 30 天留存期。独立 WebClient 升级时保留旧编号。即使桌面编号为 `unknown`，WebClient 仍按自身编号定位。
 
 清单 `manifest.json` 包含 `schemaVersion: 1`、`buildId`、`brand`、`version`、`commit`、`scriptsSha256` 和 `files`。每项含 `file`、`sha256` 和可选的 `mapSha256`。脚本摘要是 `JSON.stringify([buildId, commit, brand, version, files.map(f => [f.file, f.sha256]).sort()])` 的 UTF-8 字节的 SHA-256，所有摘要以小写十六进制表示。WebClient 的品牌固定为 `webclient`，另需 `buildSha256` 绑定 `build.json` 的原始字节。该文件含 `id`、`version`、`commit` 和 RFC 3339 时间 `builtAt`。
 
-映射使用 Source Map v3，仅含 `version`、`file`、`sources`、`names`、`mappings`、`x_buildId` 与 `x_lineLengths`。每行长度按最终 JS 的 UTF-16 代码单元计算，不含换行符。禁止原始源码和本机路径。示例和损坏归档用例见 [resolver_test.go](resolver_test.go)。
+移动端用独立构建编号，帧还需传 OS。最终 Hermes 组合映射用 x_bytecodeSize 替代 x_lineLengths，以字节码文件大小为上限。只允许单行映射，同一偏移取最后一条记录。仅还原 index.js、App.tsx 和 src 下的自有 JS/TS 文件。
+
+Desktop 和 WebClient 映射使用 Source Map v3，仅含 `version`、`file`、`sources`、`names`、`mappings`、`x_buildId` 与 `x_lineLengths`。每行长度按最终 JS 的 UTF-16 代码单元计算，不含换行符。禁止原始源码和本机路径。示例和损坏归档用例见 [resolver_test.go](resolver_test.go)。
 
 ## 包测试
 

@@ -84,16 +84,21 @@ func (s *Store) filters(q url.Values, page *Page) (string, []any, error) {
 				page.PageSize = min(100, int(n))
 			}
 			continue
-		case "brand", "module", "status", "os", "severity":
-			allowed := map[string][]string{
-				"brand": brands, "module": modules, "status": statuses, "os": systems, "severity": severities,
+		case "brand":
+			if !ValidBrand(value) || s.source == Service && value != "service" {
+				return "", nil, ErrInvalid
 			}
-			if !slices.Contains(allowed[key], value) && !(s.service && (key == "module" || key == "os" || key == "brand" && value == "service") && identifier.MatchString(value)) {
+			from += " AND brand = ?"
+		case "module", "status", "os", "severity":
+			allowed := map[string][]string{
+				"module": modules, "status": statuses, "os": systems, "severity": severities,
+			}
+			if !slices.Contains(allowed[key], value) && !(s.source == Service && (key == "module" || key == "os") && identifier.MatchString(value)) {
 				return "", nil, ErrInvalid
 			}
 			from += " AND " + key + " = ?"
 		case "authMode":
-			if s.service || (value != "anonymous" && value != "authenticated") {
+			if s.source == Service || (value != "anonymous" && value != "authenticated") {
 				return "", nil, ErrInvalid
 			}
 			if value == "anonymous" {
@@ -103,7 +108,7 @@ func (s *Store) filters(q url.Values, page *Page) (string, []any, error) {
 			}
 			continue
 		case "accountRef":
-			if s.service || !idPattern.MatchString(value) {
+			if s.source == Service || !idPattern.MatchString(value) {
 				return "", nil, ErrInvalid
 			}
 			from += " AND e.account_ref=?"
@@ -113,7 +118,7 @@ func (s *Store) filters(q url.Values, page *Page) (string, []any, error) {
 			}
 			from += " AND json_extract(e.detail,'$.host')=?"
 		case "version":
-			if (!s.service && !versionPattern.MatchString(value)) || !identifier.MatchString(value) {
+			if (s.source != Service && !versionPattern.MatchString(value)) || !identifier.MatchString(value) {
 				return "", nil, ErrInvalid
 			}
 			from += " AND e.version = ?"
@@ -350,7 +355,7 @@ type AccountPage struct {
 
 // Aggregate before pagination, independent of the 20 samples returned by Detail.
 func (s *Store) Accounts(ctx context.Context, id string, q url.Values, now time.Time) (*AccountPage, error) {
-	if !idPattern.MatchString(id) || s.service {
+	if !idPattern.MatchString(id) || s.source == Service {
 		return nil, ErrInvalid
 	}
 	page := Page{Page: 1, PageSize: 20}
@@ -390,7 +395,7 @@ func (s *Store) Accounts(ctx context.Context, id string, q url.Values, now time.
 
 // Search text arrives in a POST body so it stays out of URLs and access logs.
 func (s *Store) SearchAccounts(ctx context.Context, text string, now time.Time) ([]Account, error) {
-	if s.service || text == "" || len(text) > 256 || strings.ContainsRune(text, 0) {
+	if s.source == Service || text == "" || len(text) > 256 || strings.ContainsRune(text, 0) {
 		return nil, ErrInvalid
 	}
 	if err := s.expire(ctx, now); err != nil {

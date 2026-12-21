@@ -166,6 +166,7 @@ func (r *reader) manifest(dir string, b build) map[string]string {
 		"version": &ver, "scriptsSha256": &checksum, "files": &files,
 	}
 	web := b.product == "webclient"
+	mobile := b.product == "mobile"
 	if web {
 		fields["buildSha256"] = &buildSHA
 	}
@@ -186,7 +187,8 @@ func (r *reader) manifest(dir string, b build) map[string]string {
 	scripts := make([][2]string, 0, len(files))
 	for _, e := range files {
 		if _, duplicate := result[e.file]; duplicate || (web && !webpack.MatchString(e.file)) ||
-			(!web && !script.MatchString(e.file)) {
+			(mobile && (len(files) != 1 || (e.file != "mobile/ios.hbc" && e.file != "mobile/android.hbc"))) ||
+			(!web && !mobile && !script.MatchString(e.file)) {
 			return nil
 		}
 		result[e.file] = e.mapSHA

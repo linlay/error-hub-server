@@ -47,9 +47,14 @@ func sample(t *testing.T, file string) fixture {
 	// macOS may expose the temporary directory through /var -> /private/var.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	must(t, err)
-	f := fixture{root: root, frame: Frame{Brand: "zenmind", Version: "1.2.3", BuildID: desktopID, Process: "main", File: file, Line: 1, Column: 2}}
-	product, id, brand, ver, src := "desktop", desktopID, "zenmind", "1.2.3", "src/app/sample.ts"
+	f := fixture{root: root, frame: Frame{Brand: "third", Version: "1.2.3", BuildID: desktopID, Process: "main", File: file, Line: 1, Column: 2}}
+	product, id, brand, ver, src := "desktop", desktopID, f.frame.Brand, "1.2.3", "src/app/sample.ts"
 	commit := strings.Repeat("a", 40)
+	if strings.HasPrefix(file, "mobile/") {
+		product = "mobile"
+		f.frame.Process = "react-native"
+		f.frame.OS = "ios"
+	}
 	if strings.HasPrefix(file, "js/") {
 		product, id, brand, ver, src = "webclient", webID, "webclient", "v3.4.5", "webpack://agent-webclient/./"+src
 		f.frame.Process, f.frame.BuildID, f.frame.Version = "webclient", webID, "3.4.5"
@@ -393,4 +398,24 @@ func TestConcurrentDetails(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestMobileBytecode(t *testing.T) {
+	f := sample(t, "mobile/ios.hbc")
+	r := New(f.root)
+	if r.Resolve(t.Context(), []Frame{f.frame})[0].OK() {
+		t.Fatal("accepted text lengths")
+	}
+	delete(f.source, "x_lineLengths")
+	f.source["x_bytecodeSize"] = 10
+	f.source["mappings"] = "CAAA,AAEQA,G"
+	f.source["sources"] = []string{"App.tsx"}
+	f.save(t, encode(t, f.source))
+	wrong, end := f.frame, f.frame
+	wrong.OS = "android"
+	end.Column = 11
+	got := r.Resolve(t.Context(), []Frame{f.frame, wrong, end})
+	if got[0] != (Location{"App.tsx", 3, 9}) || got[1].OK() || got[2].OK() {
+		t.Fatal(got)
+	}
 }

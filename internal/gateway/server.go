@@ -24,11 +24,12 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/linlay/error-hub-server/internal/desktoperrors"
 	"github.com/linlay/error-hub-server/internal/errormaps"
+	"github.com/linlay/error-hub-server/internal/store/schema"
 )
 
 type Config struct {
 	Dir, MapsDir, InitialPassword string
-	Proxies                       []string
+	Proxies, AllowedHosts         []string
 	Secure                        bool
 	UI                            fs.FS
 	SSOIssuer, SSOAudience        string
@@ -41,7 +42,9 @@ type Gateway struct {
 	proxies            []string
 	resolveErrorFrames func(context.Context, []errormaps.Frame) []errormaps.Location
 }
+
 type Project struct {
+	Brand       string `json:"brand"`
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Environment string `json:"environment"`
@@ -93,23 +96,21 @@ func (h *Hub) init(password string) error {
 	_, err := h.db.Exec(`PRAGMA busy_timeout=5000;
  CREATE TABLE IF NOT EXISTS accounts(username TEXT PRIMARY KEY, password BLOB NOT NULL, project TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS sessions(digest BLOB PRIMARY KEY, username TEXT NOT NULL, expires INTEGER NOT NULL);
- CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, environment TEXT NOT NULL, kind TEXT NOT NULL,
- enabled INTEGER NOT NULL, token_hash BLOB, UNIQUE(name,environment));
-`)
+` + schema.Projects)
 	if err != nil {
 		return err
 	}
 	if err = h.bootstrap(password); err != nil {
 		return err
 	}
-	rows, err := h.db.Query("SELECT id,name,environment,kind,enabled,token_hash FROM projects")
+	rows, err := h.db.Query("SELECT id,name,environment,kind,enabled,token_hash,brand FROM projects")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var p Project
-		if err = rows.Scan(&p.ID, &p.Name, &p.Environment, &p.Kind, &p.Enabled, &p.digest); err != nil {
+		if err = rows.Scan(&p.ID, &p.Name, &p.Environment, &p.Kind, &p.Enabled, &p.digest, &p.Brand); err != nil {
 			return err
 		}
 		if err = h.attach(&p); err != nil {
@@ -120,13 +121,13 @@ func (h *Hub) init(password string) error {
 	return rows.Err()
 }
 func (h *Hub) attach(p *Project) error {
-	if p.Kind != "client" && p.Kind != "service" {
+	if !validProjectBrand(p.Kind, p.Brand) {
 		return errors.New("invalid project kind")
 	}
 	if id, err := hex.DecodeString(p.ID); err != nil || len(id) != 16 {
 		return errors.New("invalid project id")
 	}
-	s, err := desktoperrors.OpenProject(context.Background(), filepath.Join(h.cfg.Dir, p.ID+".sqlite"), p.Kind == "service")
+	s, err := desktoperrors.OpenProject(context.Background(), filepath.Join(h.cfg.Dir, p.ID+".sqlite"), desktoperrors.ProjectSource(p.Kind, p.Name))
 	if err != nil {
 		return err
 	}

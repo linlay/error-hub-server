@@ -27,6 +27,9 @@ func main() {
 	if dir == "" {
 		dir = "data"
 	}
+	if len(os.Args) != 1 {
+		log.Fatal("error-hub accepts configuration through environment variables only")
+	}
 	cfg := gateway.Config{Dir: dir, MapsDir: os.Getenv("ERROR_MAPS_DIR"), InitialPassword: os.Getenv("INITIAL_ADMIN_PASSWORD"), Secure: os.Getenv("COOKIE_SECURE") == "true", UI: ui.Assets()}
 	cfg.SSOIssuer = os.Getenv("ERROR_HUB_SSO_ISSUER")
 	cfg.SSOAudience = os.Getenv("ERROR_HUB_SSO_AUDIENCE")
@@ -43,6 +46,11 @@ func main() {
 			log.Fatal("invalid SSO RSA public key")
 		}
 		cfg.SSOPublicKey = key
+	}
+	for v := range strings.SplitSeq(os.Getenv("ERROR_HUB_ALLOWED_HOSTS"), ",") {
+		if s := strings.TrimSpace(v); s != "" {
+			cfg.AllowedHosts = append(cfg.AllowedHosts, s)
+		}
 	}
 	for v := range strings.SplitSeq(os.Getenv("TRUSTED_PROXIES"), ",") {
 		if s := strings.TrimSpace(v); s != "" {

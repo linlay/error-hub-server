@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"crypto/subtle"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -44,10 +46,52 @@ func (h *Hub) reporter(raw, project string, now time.Time) (*desktoperrors.Accou
 	return &desktoperrors.Account{Issuer: c.Issuer, Subject: c.Subject, Name: c.Name}, 0
 }
 
+func (h *Hub) allowsCollectorHost(host string) bool {
+	if len(h.cfg.AllowedHosts) > 0 {
+		for _, allowed := range h.cfg.AllowedHosts {
+			if strings.EqualFold(host, allowed) {
+				return true
+			}
+		}
+		return false
+	}
+	if name, port, err := net.SplitHostPort(host); err == nil {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 || net.JoinHostPort(name, port) != host {
+			return false
+		}
+		if name == "::1" {
+			return true
+		}
+		host = name
+	}
+	return host == "127.0.0.1" || host == "[::1]" || strings.EqualFold(host, "localhost")
+}
+
 func (h *Hub) collect(w http.ResponseWriter, r *http.Request) {
-	p, ok := h.lookup(r.Header.Get("X-Project-ID"))
-	if len(r.Header.Values("X-Project-ID")) != 1 || !ok || !p.Enabled {
-		writeError(w, 404, "Collector not available")
+	if !h.allowsCollectorHost(r.Host) {
+		writeError(w, 403, "Host not allowed")
+		return
+	}
+	var body *desktoperrors.Envelope
+	read := func() bool {
+		raw, ok := desktopBody(w, r, desktoperrors.MaxBytes)
+		if !ok {
+			return false
+		}
+		body = desktoperrors.ParseEnvelope(raw)
+		if body == nil {
+			desktopErrorsFailure(w, desktoperrors.ErrInvalid)
+		}
+		return body != nil
+	}
+	// Named clients need the brand for lookup. Authenticate ID-based requests first.
+	if len(r.Header.Values("X-Project-ID")) == 0 && !read() {
+		return
+	}
+	p, status := h.collectorProject(r, body)
+	if status != 0 {
+		writeError(w, status, "Collector not available")
 		return
 	}
 	g := p.gateway
@@ -103,12 +147,19 @@ func (h *Hub) collect(w http.ResponseWriter, r *http.Request) {
 		desktopErrorsFailure(w, desktoperrors.ErrInvalid)
 		return
 	}
-	body, ok := desktopBody(w, r, desktoperrors.MaxBytes)
-	if !ok {
+	if body == nil && !read() {
+		return
+	}
+	if p.Brand != body.App.Brand {
+		desktopErrorsFailure(w, desktoperrors.ErrInvalid)
 		return
 	}
 	err := g.desktopErrors.Record(r.Context(), body, r.Header.Get(idHeader), account, now)
 	if err == desktoperrors.ErrAuthRequired {
+		if r.Header.Get("X-Project-Name") != "" {
+			desktopErrorsFailure(w, desktoperrors.ErrInvalid)
+			return
+		}
 		reject()
 		return
 	}
