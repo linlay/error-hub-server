@@ -1,4 +1,4 @@
-// Package desktoperrors implements the v1 anonymous Desktop report contract.
+// Package desktoperrors implements the v1 event contract.
 package desktoperrors
 
 import (
@@ -26,15 +26,15 @@ var (
 	buildPattern   = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 	versionPattern = regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`)
 	// Only bundled entry points and chunks. No source paths, URLs or filenames from a user's filesystem.
-	entryPattern = regexp.MustCompile(`^(dist-electron/(main|preload)/([\w-]+/)*[\w-][\w.-]*\.[cm]?js|(main|preload)/[\w-]+\.js|main/local-document-pdf/viewer\.mjs)$`)
+	entryPattern = regexp.MustCompile(`^(dist-electron/(main|preload)/([\w-]+/)*[\w-][\w.-]*\.[cm]?js)$`)
 	chunkPattern = regexp.MustCompile(`^(dist-renderer/assets/[\w-][\w.-]{0,200})-[\w-]{8}\.js$`)
 	webPattern   = regexp.MustCompile(`^(js/(main|[0-9]{1,10}))\.[a-f0-9]{8}(\.chunk)?\.js$`)
 
-	// Keep in sync with Desktop src/shared/error-monitor.ts. A plausible-looking
-	// identifier alone is not enough to allow arbitrary client strings.
+	// Limit untrusted client fields to fixed values, even for signed-in users.
 	brands     = []string{"zenmind", "cutej"}
-	platforms  = []string{"darwin", "win32"}
-	processes  = strings.Fields("main renderer preload webclient worker service plugin gpu utility")
+	systems    = strings.Fields("darwin win32 linux ios android")
+	hosts      = strings.Fields("desktop browser mobile server")
+	processes  = strings.Fields("main renderer preload webclient worker service plugin gpu utility native")
 	severities = strings.Fields("warning error fatal")
 	modules    = strings.Fields(`startup shell identity services agent-platform agent-webclient work-panel
 		browser-use plugins marketplace kanban tunnel updates conversation-share pet unknown`)
@@ -57,29 +57,31 @@ type Frame struct {
 
 // Event is the only projection exposed in Admin. Device IDs are input-only.
 type Event struct {
-	Message          string   `json:"message,omitempty"`
-	SchemaVersion    int      `json:"schemaVersion"`
-	EventID          string   `json:"eventId"`
-	OccurredAt       int64    `json:"occurredAt"`
-	Brand            string   `json:"brand"`
-	Version          string   `json:"version"`
-	BuildID          string   `json:"buildId"`
-	WebclientBuildID *string  `json:"webclientBuildId,omitempty"`
-	Platform         string   `json:"platform"`
-	Arch             string   `json:"arch"`
-	Process          string   `json:"process"`
-	Module           string   `json:"module"`
-	Action           string   `json:"action"`
-	Code             string   `json:"code"`
-	Severity         string   `json:"severity"`
-	ErrorType        string   `json:"errorType"`
-	Frames           []Frame  `json:"frames"`
-	Breadcrumbs      []string `json:"breadcrumbs"`
+	Message     string   `json:"message,omitempty"`
+	AuthMode    string   `json:"authMode"`
+	Account     *Account `json:"account,omitempty"`
+	EventID     string   `json:"eventId"`
+	OccurredAt  int64    `json:"occurredAt"`
+	Brand       string   `json:"brand"`
+	Version     string   `json:"version"`
+	BuildID     string   `json:"buildId"`
+	Host        string   `json:"host"`
+	HostVersion string   `json:"hostVersion,omitempty"`
+	OS          string   `json:"os"`
+	Arch        string   `json:"arch"`
+	Process     string   `json:"process"`
+	Module      string   `json:"module"`
+	Action      string   `json:"action"`
+	Code        string   `json:"code"`
+	Severity    string   `json:"severity"`
+	ErrorType   string   `json:"errorType"`
+	Frames      []Frame  `json:"frames"`
+	Breadcrumbs []string `json:"breadcrumbs"`
 }
 
 type Report struct {
 	Event
-	DeviceID string `json:"deviceId"`
+	DeviceID string `json:"-"`
 }
 
 // Go's struct decoder accepts duplicate and case-insensitive keys. Check each
@@ -121,26 +123,83 @@ func (f *Frame) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func DecodeReport(data []byte, now time.Time) (Report, error) {
-	var r Report
-	const fields = `schemaVersion eventId deviceId occurredAt brand version buildId webclientBuildId
-		platform arch process module action code severity errorType frames breadcrumbs`
-	if len(data) > MaxBytes || exactObject(data, fields, &r) != nil {
+type Account struct {
+	Ref     string `json:"ref"`
+	Issuer  string `json:"-"`
+	Subject string `json:"subject"`
+	Name    string `json:"name,omitempty"`
+}
+
+var ErrAuthRequired = errors.New("authentication required")
+
+type envelope struct {
+	EventID     string          `json:"eventId"`
+	OccurredAt  int64           `json:"occurredAt"`
+	RequireAuth bool            `json:"requireAuth"`
+	App         json.RawMessage `json:"app"`
+	Runtime     json.RawMessage `json:"runtime"`
+	Error       json.RawMessage `json:"error"`
+	Breadcrumbs []string        `json:"breadcrumbs"`
+}
+
+func decodeReport(data []byte, id string, service bool, account *Account, now time.Time) (Report, error) {
+	var body envelope
+	if len(data) > MaxBytes || !idPattern.MatchString(id) || exactObject(data, "eventId occurredAt requireAuth app runtime error breadcrumbs", &body) != nil ||
+		!idPattern.MatchString(body.EventID) || body.OccurredAt <= now.Add(-retention).UnixMilli() || body.OccurredAt > now.Add(5*time.Minute).UnixMilli() ||
+		body.Breadcrumbs == nil || len(body.Breadcrumbs) > 20 {
 		return Report{}, ErrInvalid
 	}
-	if r.SchemaVersion != 1 || !idPattern.MatchString(r.EventID) || !idPattern.MatchString(r.DeviceID) ||
-		r.OccurredAt <= now.Add(-retention).UnixMilli() || r.OccurredAt > now.Add(5*time.Minute).UnixMilli() ||
-		!slices.Contains(brands, r.Brand) || !versionPattern.MatchString(r.Version) ||
+	if body.RequireAuth && !service && account == nil {
+		return Report{}, ErrAuthRequired
+	}
+	var app struct{ Brand, Version, BuildID string }
+	var runtime struct{ Host, HostVersion, OS, Arch, Process string }
+	var failure struct {
+		Severity, Module, Action, Code, Type, Message string
+		Frames                                        []Frame
+	}
+	fields := "severity module action code type frames"
+	if service {
+		fields += " message"
+	}
+	if exactObject(body.App, "brand version buildId", &app) != nil || exactObject(body.Runtime, "host hostVersion os arch process", &runtime) != nil ||
+		exactObject(body.Error, fields, &failure) != nil || !slices.Contains(hosts, runtime.Host) || !slices.Contains(systems, runtime.OS) ||
+		!slices.Contains([]string{"arm64", "x64", "amd64", "unknown"}, runtime.Arch) ||
+		(runtime.HostVersion != "" && !versionPattern.MatchString(runtime.HostVersion)) ||
+		!slices.Contains(severities, failure.Severity) || failure.Frames == nil || len(failure.Frames) > 20 {
+		return Report{}, ErrInvalid
+	}
+	r := Report{
+		DeviceID: id,
+		Event: Event{
+			EventID: body.EventID, OccurredAt: min(body.OccurredAt, now.UnixMilli()),
+			Brand: app.Brand, Version: app.Version, BuildID: app.BuildID,
+			Host: runtime.Host, HostVersion: runtime.HostVersion, OS: runtime.OS,
+			Arch: runtime.Arch, Process: runtime.Process,
+			Module: failure.Module, Action: failure.Action, Code: failure.Code,
+			Severity: failure.Severity, ErrorType: failure.Type, Message: failure.Message,
+			Frames: failure.Frames, Breadcrumbs: body.Breadcrumbs,
+		},
+	}
+	if service {
+		if !validateService(&r.Event) {
+			return Report{}, ErrInvalid
+		}
+		return r, nil
+	}
+	if r.Brand == "" {
+		r.Brand = "zenmind"
+	}
+	r.AuthMode = "anonymous"
+	if account != nil {
+		r.AuthMode = "authenticated"
+		r.Account = account
+	}
+	if r.Host == "server" || !slices.Contains(brands, r.Brand) || !versionPattern.MatchString(r.Version) ||
 		(r.BuildID != "unknown" && !buildPattern.MatchString(r.BuildID)) ||
-		!slices.Contains(platforms, r.Platform) || (r.Arch != "arm64" && r.Arch != "x64") ||
 		!slices.Contains(processes, r.Process) || !slices.Contains(modules, r.Module) ||
 		!slices.Contains(actions, r.Action) || !slices.Contains(codes, r.Code) ||
-		!slices.Contains(severities, r.Severity) || !slices.Contains(errorTypes, r.ErrorType) ||
-		r.Frames == nil || len(r.Frames) > 20 || r.Breadcrumbs == nil || len(r.Breadcrumbs) > 20 {
-		return Report{}, ErrInvalid
-	}
-	r.OccurredAt = min(r.OccurredAt, now.UnixMilli())
-	if r.WebclientBuildID != nil && (r.Process != "webclient" || !buildPattern.MatchString(*r.WebclientBuildID)) {
+		!slices.Contains(errorTypes, r.ErrorType) {
 		return Report{}, ErrInvalid
 	}
 	for _, frame := range r.Frames {
@@ -148,7 +207,7 @@ func DecodeReport(data []byte, now time.Time) (Report, error) {
 		if !isWeb && !entryPattern.MatchString(frame.File) && !chunkPattern.MatchString(frame.File) {
 			return Report{}, ErrInvalid
 		}
-		if isWeb != (r.Process == "webclient") || (isWeb && r.WebclientBuildID == nil) {
+		if isWeb != (r.Process == "webclient") || (isWeb && r.BuildID == "unknown") {
 			return Report{}, ErrInvalid
 		}
 	}
@@ -171,7 +230,7 @@ func (e Event) issueID() string {
 		var top Frame
 		if len(e.Frames) != 0 {
 			top = e.Frames[0]
-			top.File = strings.TrimPrefix(top.File, "dist-electron/")
+
 			// Ignore content hashes while keeping the chunk identity and coordinates.
 			top.File = chunkPattern.ReplaceAllString(top.File, "$1")
 			top.File = webPattern.ReplaceAllString(top.File, "$1")

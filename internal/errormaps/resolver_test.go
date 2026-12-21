@@ -52,7 +52,7 @@ func sample(t *testing.T, file string) fixture {
 	commit := strings.Repeat("a", 40)
 	if strings.HasPrefix(file, "js/") {
 		product, id, brand, ver, src = "webclient", webID, "webclient", "v3.4.5", "webpack://agent-webclient/./"+src
-		f.frame.Process, f.frame.WebclientBuildID = "webclient", webID
+		f.frame.Process, f.frame.BuildID, f.frame.Version = "webclient", webID, "3.4.5"
 		f.info = fields{"id": id, "commit": commit, "version": ver, "builtAt": "2026-12-12T00:00:00.000Z"}
 	}
 	f.dir = filepath.Join(root, product, id)
@@ -104,8 +104,10 @@ func TestProducts(t *testing.T) {
 			f := sample(t, file)
 			want := Location{"src/app/sample.ts", 3, 9}
 			f.check(t, want)
-			f.frame.File = strings.TrimPrefix(strings.TrimPrefix(file, "dist-electron/"), "dist-renderer/")
-			f.check(t, want)
+			if !strings.HasPrefix(file, "js/") {
+				f.frame.File = strings.TrimPrefix(strings.TrimPrefix(file, "dist-electron/"), "dist-renderer/")
+				f.check(t, Location{})
+			}
 		})
 	}
 }
@@ -160,18 +162,19 @@ func TestUntrustedFrame(t *testing.T) {
 	f.frame.Version = "1.2.4"
 	f.check(t, Location{})
 	f.frame = frame
-	f.frame.WebclientBuildID = webID
+	f.frame.BuildID = webID
 	f.check(t, Location{})
 	f.frame.Process = "webclient"
 	f.check(t, Location{})
 	w := sample(t, webFile)
-	w.frame.BuildID = "unknown"
-	w.check(t, Location{"src/app/sample.ts", 3, 9})
+	w.frame.Version = "1.2.3"
+	w.check(t, Location{})
+	w.frame.Version = "3.4.5"
 	for _, id := range []string{"", desktopID, "unknown", "../" + webID} {
-		w.frame.WebclientBuildID = id
+		w.frame.BuildID = id
 		w.check(t, Location{})
 	}
-	w.frame.WebclientBuildID = webID
+	w.frame.BuildID = webID
 	w.frame.Process = "renderer"
 	w.check(t, Location{})
 }
@@ -359,7 +362,7 @@ func TestReadBudget(t *testing.T) {
 	frames := make([]Frame, maxFiles+1)
 	for i := range frames {
 		frames[i] = f.frame
-		frames[i].File = fmt.Sprintf("assets/index-%08d.js", i)
+		frames[i].File = fmt.Sprintf("dist-renderer/assets/index-%08d.js", i)
 	}
 	frames[maxFiles] = f.frame
 	if r.Resolve(t.Context(), frames)[maxFiles].OK() {

@@ -62,8 +62,8 @@ func (s *Store) expire(ctx context.Context, now time.Time) error {
 	return err
 }
 
-func (s *Store) Record(ctx context.Context, data []byte, now time.Time) error {
-	r, err := DecodeReport(data, now)
+func (s *Store) Record(ctx context.Context, data []byte, instance string, account *Account, now time.Time) error {
+	r, err := decodeReport(data, instance, s.service, account, now)
 	if err != nil {
 		return err
 	}
@@ -72,11 +72,13 @@ func (s *Store) Record(ctx context.Context, data []byte, now time.Time) error {
 func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
 	// Re-encode the validated public projection only. Never persist the request
 	// bytes, headers, IP address or the random device identifier.
+	account := r.Account
+	r.Account = nil
 	detail, err := json.Marshal(r.Event)
 	if err != nil {
 		return err
 	}
-	device := sha256.Sum256([]byte(r.DeviceID))
+
 	id := r.issueID()
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -99,10 +101,22 @@ func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
 			return err
 		}
 	}
+	var ref *string
+	if account != nil {
+		var key string
+		err = tx.QueryRowContext(ctx, `INSERT INTO report_account(ref,issuer,subject,name) VALUES(lower(hex(randomblob(16))),?,?,?)
+ ON CONFLICT(issuer,subject) DO UPDATE SET name=excluded.name RETURNING ref`, account.Issuer, account.Subject, account.Name).Scan(&key)
+		if err != nil {
+			return err
+		}
+		ref = &key
+		r.DeviceID = key + ":" + r.DeviceID
+	}
+	device := sha256.Sum256([]byte(r.DeviceID))
 	result, err := tx.ExecContext(ctx, `
-		INSERT INTO desktop_error_event(event_id, issue_id, device_hash, occurred_at, version, platform, severity, detail)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING`,
-		r.EventID, id, device[:], r.OccurredAt, r.Version, r.Platform, r.Severity, string(detail))
+ INSERT INTO desktop_error_event(event_id, issue_id, device_hash, occurred_at, version, os, severity, detail, account_ref)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING`,
+		r.EventID, id, device[:], r.OccurredAt, r.Version, r.OS, r.Severity, string(detail), ref)
 	if err != nil {
 		return err
 	}
@@ -110,7 +124,12 @@ func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
 		// A duplicate may claim a different issue. Roll back even that new issue.
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO daily(day,total,fatal) VALUES(date(?/1000,'unixepoch'),1,?) ON CONFLICT(day) DO UPDATE SET total=total+1, fatal=fatal+excluded.fatal`, r.OccurredAt, r.Severity == "fatal"); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO daily(day,total,fatal,authenticated,authenticated_fatal)
+ VALUES(date(?/1000,'unixepoch'),1,?,?,?) ON CONFLICT(day) DO UPDATE SET
+ total=total+1, fatal=fatal+excluded.fatal,
+ authenticated=authenticated+excluded.authenticated,
+ authenticated_fatal=authenticated_fatal+excluded.authenticated_fatal`,
+		r.OccurredAt, r.Severity == "fatal", account != nil, account != nil && r.Severity == "fatal"); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM daily WHERE day < date(?/1000,'unixepoch','-179 days')`, now.UnixMilli()); err != nil {

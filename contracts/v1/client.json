@@ -1,0 +1,20 @@
+{
+  "eventId": "00000000000000000000000000000001",
+  "occurredAt": 1797060720000,
+  "requireAuth": false,
+  "app": {
+    "brand": "zenmind",
+    "version": "0.5.89",
+    "buildId": "11111111-2222-4333-8444-555555555555"
+  },
+  "runtime": { "host": "desktop", "os": "darwin", "arch": "arm64", "process": "renderer" },
+  "error": {
+    "severity": "error",
+    "module": "shell",
+    "action": "render",
+    "code": "RENDER_FAILED",
+    "type": "TypeError",
+    "frames": [{ "file": "dist-renderer/assets/index-aabbccdd.js", "line": 3, "column": 4 }]
+  },
+  "breadcrumbs": []
+}

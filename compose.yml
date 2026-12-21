@@ -3,6 +3,9 @@ services:
     build: .
     image: error-hub:0.1.0
     environment:
+      ERROR_HUB_SSO_ISSUER: ${ERROR_HUB_SSO_ISSUER:-}
+      ERROR_HUB_SSO_AUDIENCE: ${ERROR_HUB_SSO_AUDIENCE:-}
+      ERROR_HUB_SSO_PUBLIC_KEY: ${ERROR_HUB_SSO_PUBLIC_KEY:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
     ports:

@@ -18,8 +18,6 @@ import (
 	"github.com/linlay/error-hub-server/internal/errormaps"
 )
 
-const desktopErrorPath = "/api/report/errors"
-
 // The global budget bounds the number of keys even with many spoofed sources.
 // Never retain an address, share login limits or persist a rate-limit key.
 type reportLimiter struct {
@@ -86,33 +84,7 @@ func desktopBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, b
 	return data, true
 }
 
-func (s *Gateway) reportDesktopError(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if !s.desktopErrorsAvailable(w) {
-		return
-	}
-	if !s.allowReport(w, r) {
-		return
-	}
-	now := s.reportNow()
-	for _, name := range []string{"Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Admin-Token", "X-Goog-Api-Key", "X-Device-Id", "Referer"} {
-		if len(r.Header.Values(name)) > 0 {
-			desktopErrorsFailure(w, desktoperrors.ErrInvalid)
-			return
-		}
-	}
-	body, ok := desktopBody(w, r, desktoperrors.MaxBytes)
-	if !ok {
-		return
-	}
-	if err := s.desktopErrors.Record(r.Context(), body, now); err != nil {
-		desktopErrorsFailure(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request) {
+func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, client, admin bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodPut {
 		if err := http.NewCrossOriginProtection().Check(r); err != nil {
@@ -133,6 +105,11 @@ func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	accounts := chi.RouteContext(r.Context()).RoutePattern() == "/admin/issues/{id}/accounts"
+	if (accounts || q.Has("accountRef")) && (!admin || !client) {
+		writeError(w, 403, "Account access denied")
+		return
+	}
 	var response any
 	switch {
 	case r.Method == http.MethodPut:
@@ -143,12 +120,15 @@ func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request) {
 		var status string
 		status, err = s.desktopErrors.ChangeStatus(r.Context(), id, body, s.reportNow(), current(r).Username)
 		response = map[string]string{"status": status}
+	case accounts:
+		response, err = s.desktopErrors.Accounts(r.Context(), id, q, s.reportNow())
 	case id == "":
 		response, err = s.desktopErrors.List(r.Context(), q, s.reportNow())
 	default:
 		var detail *desktoperrors.Detail
-		detail, err = s.desktopErrors.Detail(r.Context(), id, q, s.reportNow())
+		detail, err = s.desktopErrors.Detail(r.Context(), id, q, s.reportNow(), admin && client)
 		if err == nil {
+
 			response = s.adminErrorDetail(r.Context(), detail)
 		}
 	}
@@ -177,15 +157,11 @@ func (s *Gateway) adminErrorDetail(ctx context.Context, detail *desktoperrors.De
 	// Resolve the whole page once, after the read transaction has closed.
 	var frames []errormaps.Frame
 	for _, event := range detail.Events {
-		var webID string
-		if event.WebclientBuildID != nil {
-			webID = *event.WebclientBuildID
-		}
 		for _, frame := range event.Frames {
 			frames = append(frames, errormaps.Frame{
 				Brand: event.Brand, Version: event.Version, BuildID: event.BuildID,
-				Process: event.Process, WebclientBuildID: webID,
-				File: frame.File, Line: frame.Line, Column: frame.Column,
+				Process: event.Process,
+				File:    frame.File, Line: frame.Line, Column: frame.Column,
 			})
 		}
 	}

@@ -225,7 +225,7 @@ func (h *Hub) accounts(w http.ResponseWriter, r *http.Request) {
 		if !readJSON(w, r, &in) {
 			return
 		}
-		if _, ok := h.lookup(in.Project, false); !ok || !usernamePattern.MatchString(in.Username) || !validPassword(in.Password) || in.Username == "admin" {
+		if _, ok := h.lookup(in.Project); !ok || !usernamePattern.MatchString(in.Username) || !validPassword(in.Password) || in.Username == "admin" {
 			writeError(w, 400, "Invalid user")
 			return
 		}

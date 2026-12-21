@@ -30,6 +30,9 @@ func (c *localClient) call(method, url, body string, want int) string {
 	}
 	if c.project != "" {
 		r.Header.Set("X-Project-ID", c.project)
+		if url == collectPath {
+			r.Header.Set("X-Instance-ID", strings.Repeat("a", 32))
+		}
 	}
 	if c.token != "" {
 		r.Header.Set("Authorization", "Bearer "+c.token)
@@ -139,12 +142,15 @@ func TestHubFullLifecycle(t *testing.T) {
 		}
 	}
 	svc := localClient{t: t, h: admin.h, project: prod.Project.ID}
-	body := fmt.Sprintf(`{"schemaVersion":1,"eventId":"%032x","occurredAt":%d,"severity":"fatal","instanceId":"%032x","module":"gateway","platform":"linux","version":"v7-rc1","errorType":"IOError","code":"READ_ERROR","message":"Bearer private_example","frames":[{"file":"internal/worker.go","line":20,"column":3}]}`, 12, time.Now().UnixMilli(), 34)
+	body := fmt.Sprintf(`{"eventId":"%032x","occurredAt":%d,"app":{"version":"v7-rc1","buildId":"unknown"},"runtime":{"host":"server","process":"service","os":"linux","arch":"amd64"},"error":{"severity":"fatal","module":"gateway","action":"execute","type":"IOError","code":"READ_ERROR","message":"Bearer private_example","frames":[{"file":"internal/worker.go","line":20,"column":3}]},"breadcrumbs":[]}`, 12, time.Now().UnixMilli())
 	const events = "/api/v1/events"
 	svc.call("POST", events, body, 401)
 	svc.token = dev.Token
 	svc.call("POST", events, body, 401)
 	svc.token = prod.Token
+	svc.call("POST", events, strings.Replace(body, `"server"`, `"desktop"`, 1), 400)
+	svc.call("POST", events, strings.Replace(body, `"os"`, `"platform"`, 1), 400)
+	svc.call("POST", events, strings.Replace(body, `"eventId"`, `"instanceId":"fake","eventId"`, 1), 400)
 	svc.call("POST", events, strings.Replace(body, "worker.go", "../worker.go", 1), 400)
 	svc.call("POST", events, body, 204)
 	svc.call("POST", events, body, 204)
@@ -154,7 +160,7 @@ func TestHubFullLifecycle(t *testing.T) {
 		Items   []struct{ ID string }
 		Summary struct{ Events int }
 	}
-	if err := json.Unmarshal([]byte(admin.call("GET", "/admin/issues?version=v7-rc1&platform=linux&module=gateway", "", 200)), &page); err != nil || page.Summary.Events != 1 || len(page.Items) != 1 {
+	if err := json.Unmarshal([]byte(admin.call("GET", "/admin/issues?version=v7-rc1&os=linux&module=gateway", "", 200)), &page); err != nil || page.Summary.Events != 1 || len(page.Items) != 1 {
 		t.Fatal("service deduplication or filters failed")
 	}
 	issue := "/admin/issues/" + page.Items[0].ID
@@ -217,16 +223,11 @@ func TestHubFullLifecycle(t *testing.T) {
 	svc.call("POST", events, body, 204)
 }
 
-func TestLegacyBinding(t *testing.T) {
+func TestOnlyV1(t *testing.T) {
 	f := newErrorFixture(t)
-	dup := f.request("POST", "/admin/projects", `{"name":"duplicate","kind":"desktop","environment":"production","legacy":true}`, "admin")
-	if dup.Code != 409 {
-		t.Fatal(dup.Code)
+	for _, path := range []string{"/api/report/errors", "/api/v1/projects/" + f.project + "/events"} {
+		if rec := f.request("POST", path, sampleReport, ""); rec.Code != 404 {
+			t.Fatal(path, rec.Code)
+		}
 	}
-	p, _ := f.hub.lookup("", true)
-	if f.request("PUT", "/admin/projects/"+p.ID, `{"legacy":false}`, "admin").Code != 200 {
-		t.Fatal("unbind failed")
-	}
-	checkDesktopResponse(t, f.request("POST", collectPath, sampleReport, ""), 404)
-	checkDesktopResponse(t, f.request("POST", "/api/v1/projects/"+p.ID+"/events", sampleReport, ""), 204)
 }

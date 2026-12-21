@@ -174,7 +174,7 @@ func (r *reader) manifest(dir string, b build) map[string]string {
 		return nil
 	}
 	if web {
-		if brand != "webclient" || !version.MatchString(strings.TrimPrefix(ver, "v")) ||
+		if brand != "webclient" || strings.TrimPrefix(ver, "v") != b.version ||
 			!r.webBuild(dir, buildSHA, id, ver, commit) {
 			return nil
 		}

@@ -3,9 +3,10 @@ package desktoperrors
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/json"
+
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -24,22 +25,8 @@ func testStore(t *testing.T, path string) *Store {
 
 func reportAt(t *testing.T, when time.Time, n int) []byte {
 	t.Helper()
-	r := Report{
-		DeviceID: "12345678123456781234567812345678",
-		Event: Event{
-			SchemaVersion: 1, EventID: fmt.Sprintf("%032x", n), OccurredAt: when.UnixMilli(),
-			Brand: "cutej", Version: "0.5.83", BuildID: "unknown", Platform: "darwin", Arch: "arm64",
-			Process: "service", Module: "agent-platform", Action: "health-check", Severity: "error",
-			Code: "SERVICE_UNAVAILABLE", ErrorType: "Error", Frames: []Frame{}, Breadcrumbs: []string{},
-		},
-	}
-	data, err := json.MarshalIndent(r, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
+	return []byte(fmt.Sprintf(`{"eventId":"%032x","occurredAt":%d,"app":{"brand":"cutej","version":"0.5.83","buildId":"unknown"},"runtime":{"host":"desktop","os":"darwin","arch":"arm64","process":"service"},"error":{"module":"agent-platform","action":"health-check","severity":"error","code":"SERVICE_UNAVAILABLE","type":"Error","frames":[]},"breadcrumbs":[]}`, n, when.UnixMilli()))
 }
-
 func checkCounts(t *testing.T, store *Store, wantEvents, wantIssues int) {
 	t.Helper()
 	var events, issues int
@@ -56,7 +43,7 @@ func TestDesktopErrorsPersistentProjection(t *testing.T) {
 	s := testStore(t, path)
 	now := time.Now()
 	data := reportAt(t, now, 1)
-	if err := s.Record(ctx, data, now); err != nil {
+	if err := s.Record(ctx, data, "12345678123456781234567812345678", nil, now); err != nil {
 		t.Fatal(err)
 	}
 	var id string
@@ -76,10 +63,10 @@ func TestDesktopErrorsPersistentProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened := testStore(t, path)
-	if err := reopened.Record(ctx, data, now); err != nil {
+	if err := reopened.Record(ctx, data, "12345678123456781234567812345678", nil, now); err != nil {
 		t.Fatal(err)
 	}
-	d, err := reopened.Detail(ctx, id, nil, now)
+	d, err := reopened.Detail(ctx, id, nil, now, false)
 	if err != nil || d.Issue.Status != "investigating" || d.Issue.Events != 1 || d.Events[0].EventID != fmt.Sprintf("%032x", 1) {
 		t.Fatal(d, err)
 	}
@@ -94,14 +81,14 @@ func TestDesktopErrorsTransactionRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := reportAt(t, now, 1)
-	if err := s.Record(ctx, data, now); err == nil {
+	if err := s.Record(ctx, data, "12345678123456781234567812345678", nil, now); err == nil {
 		t.Fatal("failed write acknowledged")
 	}
 	checkCounts(t, s, 0, 0)
 	if _, err := s.db.Exec("DROP TRIGGER simulate_error"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Record(ctx, data, now); err != nil {
+	if err := s.Record(ctx, data, "12345678123456781234567812345678", nil, now); err != nil {
 		t.Fatal(err)
 	}
 	checkCounts(t, s, 1, 1)
@@ -112,7 +99,7 @@ func TestDesktopErrorsRetention(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC()
 	for i := range 2 {
-		if err := s.Record(ctx, reportAt(t, now.Add(-time.Duration(i)*time.Hour), i), now); err != nil {
+		if err := s.Record(ctx, reportAt(t, now.Add(-time.Duration(i)*time.Hour), i), "12345678123456781234567812345678", nil, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -122,7 +109,7 @@ func TestDesktopErrorsRetention(t *testing.T) {
 		t.Fatal(page, err)
 	}
 	checkCounts(t, s, 1, 1)
-	if _, err := s.Detail(ctx, page.Items[0].ID, nil, now.Add(retention)); !errors.Is(err, ErrNotFound) {
+	if _, err := s.Detail(ctx, page.Items[0].ID, nil, now.Add(retention), false); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
 	checkCounts(t, s, 0, 0)
@@ -138,13 +125,13 @@ func TestDesktopErrorsCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < ?)
-		INSERT INTO desktop_error_event(event_id,issue_id,device_hash,occurred_at,version,platform,severity,detail)
+		INSERT INTO desktop_error_event(event_id,issue_id,device_hash,occurred_at,version,os,severity,detail)
 		SELECT printf('%032x',i), CASE WHEN i=1 THEN 'first' ELSE 'later' END, zeroblob(32),
-			?, '0.5.83', 'win32', 'error', '{"errorType":"Error"}' FROM n`, maxEvents, now.UnixMilli()); err != nil {
+			?, '0.5.83', 'win32', 'error', '{"errorType":"Error","host":"desktop"}' FROM n`, maxEvents, now.UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	checkCounts(t, s, maxEvents, 2)
-	if err := s.Record(t.Context(), reportAt(t, now, maxEvents+1), now); err != nil {
+	if err := s.Record(t.Context(), reportAt(t, now, maxEvents+1), "12345678123456781234567812345678", nil, now); err != nil {
 		t.Fatal(err)
 	}
 	checkCounts(t, s, maxEvents, 2)
@@ -159,7 +146,7 @@ func TestDesktopErrorsCapacity(t *testing.T) {
 	for i := range 8 {
 		data := reportAt(t, now, maxEvents+2+i/2)
 		wg.Go(func() {
-			if err := s.Record(t.Context(), data, now); err != nil {
+			if err := s.Record(t.Context(), data, "12345678123456781234567812345678", nil, now); err != nil {
 				t.Error(err)
 			}
 		})
@@ -179,7 +166,7 @@ func TestHistoryAfterExpiryAndGapDays(t *testing.T) {
 	s := testStore(t, filepath.Join(t.TempDir(), "retention.sqlite"))
 	now := time.Now().UTC()
 	for i := 0; i <= 2; i += 2 {
-		if err := s.Record(ctx, reportAt(t, now.Add(-time.Duration(i)*24*time.Hour), i), now); err != nil {
+		if err := s.Record(ctx, reportAt(t, now.Add(-time.Duration(i)*24*time.Hour), i), "12345678123456781234567812345678", nil, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -199,7 +186,7 @@ func TestHistoryAfterExpiryAndGapDays(t *testing.T) {
 	if stats, err := s.DailyStats(ctx, future); err != nil || len(stats) != 2 {
 		t.Fatal("daily totals did not survive")
 	}
-	if err = s.Record(ctx, reportAt(t, future, 3), future); err != nil {
+	if err = s.Record(ctx, reportAt(t, future, 3), "12345678123456781234567812345678", nil, future); err != nil {
 		t.Fatal(err)
 	}
 	h, err := s.History(ctx, id)
@@ -212,5 +199,20 @@ func TestHistoryAfterExpiryAndGapDays(t *testing.T) {
 	var n int
 	if err = s.db.QueryRow("SELECT count(*) FROM daily").Scan(&n); err != nil || n != 0 {
 		t.Fatal(n, err)
+	}
+}
+
+func TestSharedContracts(t *testing.T) {
+	for _, kind := range []string{"client", "service"} {
+		t.Run(kind, func(t *testing.T) {
+			wire, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "v1", kind+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := decodeReport(wire, "11111111111111111111111111111111", kind == "service", nil, time.UnixMilli(1797060720000))
+			if err != nil || r.Host == "" || r.OS == "" || len(r.Frames) != 1 {
+				t.Fatal(r, err)
+			}
+		})
 	}
 }

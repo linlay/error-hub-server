@@ -19,16 +19,16 @@ const (
 var (
 	uuid     = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`)
 	version  = regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`)
-	electron = regexp.MustCompile(`^(main|preload)/([\w-]+/)*[\w-][\w.-]*\.[cm]?js$`)
-	asset    = regexp.MustCompile(`^assets/[\w-][\w.-]{0,200}-[\w-]{8}\.js$`)
+	electron = regexp.MustCompile(`^dist-electron/(main|preload)/([\w-]+/)*[\w-][\w.-]*\.[cm]?js$`)
+	asset    = regexp.MustCompile(`^dist-renderer/assets/[\w-][\w.-]{0,200}-[\w-]{8}\.js$`)
 	webpack  = regexp.MustCompile(`^js/(main|[0-9]{1,10})\.[0-9a-f]{8}(\.chunk)?\.js$`)
 )
 
 // Frame is a validated event's identity and a one-based JS position.
 type Frame struct {
-	Brand, Version, BuildID, Process, WebclientBuildID string
-	File                                               string
-	Line, Column                                       int32
+	Brand, Version, BuildID, Process string
+	File                             string
+	Line, Column                     int32
 }
 
 // Location is safe to embed in the admin response. Its zero value means unresolved.
@@ -61,21 +61,18 @@ func (f Frame) target() (build, string) {
 		return build{}, ""
 	}
 	if f.Process == "webclient" {
-		if !uuid.MatchString(f.WebclientBuildID) || !webpack.MatchString(f.File) {
+		if !uuid.MatchString(f.BuildID) || !webpack.MatchString(f.File) {
 			return build{}, ""
 		}
 		// The embedded program ships independently of the Desktop version.
-		return build{product: "webclient", id: f.WebclientBuildID}, f.File
+		return build{product: "webclient", id: f.BuildID, version: f.Version}, f.File
 	}
-	if !uuid.MatchString(f.BuildID) || f.WebclientBuildID != "" {
+	if !uuid.MatchString(f.BuildID) {
 		return build{}, ""
 	}
 	b := build{"desktop", f.BuildID, f.Brand, f.Version}
-	if file := strings.TrimPrefix(f.File, "dist-electron/"); electron.MatchString(file) {
-		return b, "dist-electron/" + file
-	}
-	if file := strings.TrimPrefix(f.File, "dist-renderer/"); asset.MatchString(file) {
-		return b, "dist-renderer/" + file
+	if electron.MatchString(f.File) || asset.MatchString(f.File) {
+		return b, f.File
 	}
 	return build{}, ""
 }

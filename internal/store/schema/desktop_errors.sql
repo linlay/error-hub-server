@@ -7,14 +7,25 @@ CREATE TABLE IF NOT EXISTS desktop_error_issue (
 	status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','investigating','resolved','regressed')),
 	resolved_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS report_account (
+ ref TEXT PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT NOT NULL,
+ UNIQUE(issuer,subject)
+);
 CREATE TABLE IF NOT EXISTS desktop_error_event (
+ account_ref TEXT REFERENCES report_account(ref),
 	event_id TEXT PRIMARY KEY,
 	issue_id TEXT NOT NULL REFERENCES desktop_error_issue(id),
 	device_hash BLOB NOT NULL,
 	occurred_at INTEGER NOT NULL,
-	version TEXT NOT NULL, platform TEXT NOT NULL, severity TEXT NOT NULL,
+	version TEXT NOT NULL, os TEXT NOT NULL, severity TEXT NOT NULL,
 	detail TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS events_by_account ON desktop_error_event(account_ref,issue_id);
+CREATE TRIGGER IF NOT EXISTS prune_account AFTER DELETE ON desktop_error_event
+WHEN OLD.account_ref IS NOT NULL AND NOT EXISTS (SELECT 1 FROM desktop_error_event WHERE account_ref=OLD.account_ref)
+BEGIN
+ DELETE FROM report_account WHERE ref=OLD.account_ref;
+END;
 CREATE INDEX IF NOT EXISTS desktop_error_by_issue ON desktop_error_event(issue_id, occurred_at);
 CREATE INDEX IF NOT EXISTS desktop_error_by_time ON desktop_error_event(occurred_at);
 CREATE TRIGGER IF NOT EXISTS desktop_error_prune_issue AFTER DELETE ON desktop_error_event
@@ -30,5 +41,5 @@ CREATE TABLE IF NOT EXISTS issue_history (
 );
 CREATE INDEX IF NOT EXISTS history_by_issue ON issue_history(issue_id,seq);
 CREATE TABLE IF NOT EXISTS daily (
-  day TEXT PRIMARY KEY, total INTEGER NOT NULL, fatal INTEGER NOT NULL
+  day TEXT PRIMARY KEY, total INTEGER NOT NULL, fatal INTEGER NOT NULL, authenticated INTEGER NOT NULL, authenticated_fatal INTEGER NOT NULL
 );

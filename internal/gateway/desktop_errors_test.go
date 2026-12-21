@@ -16,20 +16,27 @@ import (
 )
 
 const (
-	collectPath  = "/api/report/errors"
-	issuesPath   = "/admin/desktop-errors"
-	sampleReport = `{
-		"schemaVersion":1,"eventId":"00000000000000000000000000000001",
-		"deviceId":"11111111111111111111111111111111","occurredAt":1797060720000,
-		"brand":"zenmind","version":"0.5.83","buildId":"11111111-2222-4333-8444-555555555555",
-		"platform":"win32","arch":"x64","process":"main","module":"updates",
-		"action":"verify-package","code":"UPDATE_CHECKSUM_MISMATCH","severity":"error","errorType":"Error",
-		"frames":[{"file":"main/index.js","line":1,"column":238}],
-		"breadcrumbs":["check-update","download","verify-package"]
-	}`
+	collectPath  = "/api/v1/events"
+	issuesPath   = "/admin/issues"
+	sampleReport = `{"eventId":"00000000000000000000000000000001","occurredAt":1797060720000,
+ "app":{"brand":"zenmind","version":"0.5.83","buildId":"11111111-2222-4333-8444-555555555555"},
+ "runtime":{"host":"desktop","os":"win32","arch":"x64","process":"main"},
+ "error":{"module":"updates","action":"verify-package","code":"UPDATE_CHECKSUM_MISMATCH","severity":"error","type":"Error",
+ "frames":[{"file":"dist-electron/main/index.js","line":1,"column":238}]},
+ "breadcrumbs":["check-update","download","verify-package"]}`
 )
 
+func encodeReport(r desktoperrors.Report) ([]byte, error) {
+	return json.Marshal(map[string]any{
+		"eventId": r.EventID, "occurredAt": r.OccurredAt, "breadcrumbs": r.Breadcrumbs,
+		"app":     map[string]any{"brand": r.Brand, "version": r.Version, "buildId": r.BuildID},
+		"runtime": map[string]any{"os": r.OS, "arch": r.Arch, "host": r.Host, "process": r.Process},
+		"error":   map[string]any{"severity": r.Severity, "module": r.Module, "code": r.Code, "action": r.Action, "type": r.ErrorType, "frames": r.Frames},
+	})
+}
+
 type errorFixture struct {
+	project string
 	handler http.Handler
 	hub     *Hub
 	server  *Gateway
@@ -45,16 +52,23 @@ func newErrorFixture(t *testing.T) *errorFixture {
 	}
 	t.Cleanup(h.Close)
 	id := random(16)
-	if err := h.addProject(Project{ID: id, Name: "Test", Environment: "dev", Kind: "desktop", Enabled: true, Legacy: true}); err != nil {
+	if err := h.addProject(Project{ID: id, Name: "Test", Environment: "dev", Kind: "client", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.db.Exec("INSERT INTO sessions VALUES(?,?,?)", hash("admin"), "admin", time.Now().Unix()+3600); err != nil {
 		t.Fatal(err)
 	}
 	f := &errorFixture{now: time.UnixMilli(1797060720000).UTC()}
-	if err := json.Unmarshal([]byte(sampleReport), &f.sample); err != nil {
-		t.Fatal(err)
-	}
+	f.project = id
+	f.sample = desktoperrors.Report{
+		DeviceID: strings.Repeat("1", 32),
+		Event: desktoperrors.Event{
+			AuthMode: "anonymous", Host: "desktop", EventID: fmt.Sprintf("%032x", 1),
+			OccurredAt: f.now.UnixMilli(), Brand: "zenmind", Version: "0.5.83", BuildID: mapBuild,
+			OS: "win32", Arch: "x64", Process: "main", Module: "updates", Action: "verify-package",
+			Code: "UPDATE_CHECKSUM_MISMATCH", Severity: "error", ErrorType: "Error",
+			Frames:      []desktoperrors.Frame{{File: "dist-electron/main/index.js", Line: 1, Column: 238}},
+			Breadcrumbs: []string{"check-update", "download", "verify-package"}}}
 	f.hub = h
 	f.server = h.projects[id].gateway
 	f.server.reportNow = func() time.Time { return f.now }
@@ -65,6 +79,10 @@ func newErrorFixture(t *testing.T) *errorFixture {
 func (f *errorFixture) request(method, path, body, role string, options ...func(*http.Request)) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, "https://example.test"+path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("X-Project-ID", f.project)
+	if req.URL.Path == collectPath {
+		req.Header.Set("X-Device-ID", f.sample.DeviceID)
+	}
 	req.Header.Set("User-Agent", "untrusted-test-marker")
 	if role != "" {
 		req.AddCookie(&http.Cookie{Name: cookieName, Value: role})
@@ -99,11 +117,11 @@ func checkDesktopResponse(t *testing.T, rec *httptest.ResponseRecorder, status i
 
 func (f *errorFixture) send(t *testing.T, r desktoperrors.Report) {
 	t.Helper()
-	body, err := json.Marshal(r)
+	body, err := encodeReport(r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkDesktopResponse(t, f.request("POST", collectPath, string(body), ""), 204)
+	checkDesktopResponse(t, f.request("POST", collectPath, string(body), "", func(req *http.Request) { req.Header.Set("X-Device-ID", r.DeviceID) }), 204)
 }
 
 func (f *errorFixture) page(t *testing.T, query string) desktoperrors.Page {
@@ -150,12 +168,12 @@ func TestDesktopErrorsSampleAndFilters(t *testing.T) {
 	r.Brand = "zenmind"
 	r.EventID = fmt.Sprintf("%032x", 3)
 	r.DeviceID = strings.Repeat("b", 32)
-	r.Version, r.Platform, r.Arch, r.BuildID = "0.5.82", "darwin", "arm64", "unknown"
+	r.Version, r.OS, r.Arch, r.BuildID = "0.5.82", "darwin", "arm64", "unknown"
 	r.Frames = []desktoperrors.Frame{{File: "dist-electron/main/index.js", Line: 1, Column: 238}}
 	f.send(t, r) // arrived last, occurred first
 	all := f.page(t, "?pageSize=1")
 	if all.Total != 2 || len(all.Items) != 1 || all.Items[0].ID != item.ID || all.Items[0].Events != 2 || all.Items[0].Devices != 2 ||
-		all.Items[0].Version != "0.5.83" || all.Items[0].Platform != "win32" || all.Items[0].Severity != "error" ||
+		all.Items[0].Version != "0.5.83" || all.Items[0].OS != "win32" || all.Items[0].Severity != "error" ||
 		all.Items[0].FirstSeen != r.OccurredAt || all.Items[0].LastSeen != f.sample.OccurredAt ||
 		all.Summary != (desktoperrors.Summary{Events: 3, Devices: 2, Issues: 2, Fatal: 2}) ||
 		!reflect.DeepEqual(all.Trend, []desktoperrors.Day{{Day: "2026-12-11", Events: 2}, {Day: "2026-12-12", Events: 1}}) {
@@ -165,15 +183,15 @@ func TestDesktopErrorsSampleAndFilters(t *testing.T) {
 	if second.Items[0].Brand != "cutej" || second.Summary != all.Summary || !reflect.DeepEqual(second.Trend, all.Trend) {
 		t.Fatal(second)
 	}
-	for _, query := range []string{"?brand=zenmind&module=updates&platform=darwin&severity=fatal&version=0.5.82&status=open", "?eventId=" + r.EventID} {
+	for _, query := range []string{"?brand=zenmind&module=updates&os=darwin&severity=fatal&version=0.5.82&status=open", "?eventId=" + r.EventID} {
 		p := f.page(t, query)
 		if p.Total != 1 || len(p.Items) != 1 || p.Summary != (desktoperrors.Summary{Events: 1, Devices: 1, Issues: 1, Fatal: 1}) ||
-			p.Items[0].ID != item.ID || p.Items[0].Version != r.Version || p.Items[0].Severity != "fatal" || p.Items[0].Platform != "darwin" ||
+			p.Items[0].ID != item.ID || p.Items[0].Version != r.Version || p.Items[0].Severity != "fatal" || p.Items[0].OS != "darwin" ||
 			len(p.Trend) != 1 || p.Trend[0].Day != "2026-12-11" || p.Trend[0].Events != 1 {
 			t.Fatal(query, p)
 		}
 	}
-	for _, q := range []string{"?module=startup", "?status=resolved", "?brand=cutej&platform=darwin", "?version=0.5.81", "?severity=warning"} {
+	for _, q := range []string{"?module=startup", "?status=resolved", "?brand=cutej&os=darwin", "?version=0.5.81", "?severity=warning"} {
 		if p := f.page(t, q); p.Total != 0 || len(p.Items) != 0 || p.Summary != (desktoperrors.Summary{}) || len(p.Trend) != 0 {
 			t.Fatal(q, p)
 		}
@@ -238,7 +256,7 @@ func TestDesktopErrorsAccess(t *testing.T) {
 	checkDesktopResponse(t, f.request("GET", path, "", ""), 401)
 	checkDesktopResponse(t, f.request("PUT", path, `{"status":"resolved"}`, "admin", func(r *http.Request) { r.Header.Set("Origin", "https://other.invalid") }), 403)
 	checkDesktopResponse(t, f.request("PUT", path, `{"status":"investigating"}`, "admin"), 200)
-	rec := f.request("GET", "/admin/issues/"+f.page(t, "").Items[0].ID+"/history", "", "admin", func(r *http.Request) { p, _ := f.hub.lookup("", true); r.Header.Set("X-Project-ID", p.ID) })
+	rec := f.request("GET", "/admin/issues/"+f.page(t, "").Items[0].ID+"/history", "", "admin")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"actor":"admin"`) {
 		t.Fatal(rec.Body.String())
 	}
@@ -304,26 +322,31 @@ func TestDesktopErrorsUnavailable(t *testing.T) {
 
 func TestDesktopErrorsRejectUnexpectedFields(t *testing.T) {
 	f := newErrorFixture(t)
-	const frame = `{"file":"main/index.js","line":1,"column":238}`
+	const frame = `{"file":"dist-electron/main/index.js","line":1,"column":238}`
 	const crumbs = `["check-update","download","verify-package"]`
 	for _, tc := range []struct{ name, find, replacement string }{
-		{"version", `"schemaVersion":1`, `"schemaVersion":2`},
+		{"version", `"eventId"`, `"schemaVersion":1,"eventId"`},
 		{"case", `"eventId"`, `"EventId"`},
+		{"platform", `"os"`, `"platform"`},
+		{"client subject", `"eventId"`, `"sub":"fake","eventId"`},
+		{"instance", `"eventId"`, `"instanceId":"fake","eventId"`},
+		{"free text", `"type":"Error"`, `"type":"Error","message":"text"`},
+		{"bad host", `"host":"desktop"`, `"host":"server"`},
 		{"duplicate", `"brand"`, `"br\u0061nd":"untrusted-test-marker","brand"`},
-		{"top-level", `"schemaVersion"`, `"url":"untrusted-test-marker","schemaVersion"`},
-		{"local-summary", `"schemaVersion"`, `"summary":"untrusted-test-marker","schemaVersion"`},
-		{"debug", `"schemaVersion"`, `"stack":"untrusted-test-marker","schemaVersion"`},
+		{"top-level", `"eventId"`, `"url":"untrusted-test-marker","eventId"`},
+		{"local-summary", `"eventId"`, `"summary":"untrusted-test-marker","eventId"`},
+		{"debug", `"eventId"`, `"stack":"untrusted-test-marker","eventId"`},
 		{"event-id", f.sample.EventID, strings.Repeat("A", 32)},
-		{"device-id", f.sample.DeviceID, strings.Repeat("a", 31)},
+		{"device-id", `"eventId"`, `"deviceId":"123","eventId"`},
 		{"seconds", "1797060720000", "1797060720"},
 		{"future", "1797060720000", "1797061080000"},
 		{"old", "1797060720000", "1794468720000"},
 		{"brand", "zenmind", "example"},
 		{"release", "0.5.83", "0.5.83+untrusted-test-marker"},
 		{"bad-build", f.sample.BuildID, "untrusted-test-marker"},
-		{"missing-build", `"buildId":"` + f.sample.BuildID + `",`, ""},
-		{"web-field", `"buildId"`, `"webclientBuildId":null,"buildId"`},
-		{"os", "win32", "linux"},
+		{"missing-build", `,"buildId":"` + f.sample.BuildID + `"`, ""},
+		{"web-field", `"buildId"`, `"webclientBuildId":"unknown","buildId"`},
+		{"os", "win32", "invalid"},
 		{"arch", "x64", "x86"},
 		{"process", `"main"`, `"unknown"`},
 		{"module", "updates", "private"},
@@ -362,11 +385,11 @@ func TestDesktopErrorsRejectUnexpectedFields(t *testing.T) {
 
 func TestDesktopErrorsPackagePaths(t *testing.T) {
 	f := newErrorFixture(t)
-	for _, file := range []string{"/Users/test/main/index.js", `C:\\Users\\test\\main\\index.js`, "../main/index.js",
+	for _, file := range []string{"main/index.js", "/Users/test/main/index.js", `C:\\Users\\test\\main\\index.js`, "../main/index.js",
 		"main/../index.js", "main/%2e%2e/index.js", "main/index.js?token=value", "main/index.js#id", "file:///main/index.js",
 		"https://example.test/index.js", "main/users/private.js", "src/main/index.ts", "dist-electron/preload/" + strings.Repeat("a", 240) + ".js",
 		"dist-renderer/assets/secret.js", "dist-renderer/assets/a..b-12345678.js", "js/main.1234abcd.js"} {
-		checkDesktopResponse(t, f.request("POST", collectPath, strings.Replace(sampleReport, "main/index.js", file, 1), ""), 400)
+		checkDesktopResponse(t, f.request("POST", collectPath, strings.Replace(sampleReport, "dist-electron/main/index.js", file, 1), ""), 400)
 	}
 	web := f.sample
 	web.Code = "UNKNOWN_ERROR"
@@ -374,22 +397,17 @@ func TestDesktopErrorsPackagePaths(t *testing.T) {
 	web.Frames = []desktoperrors.Frame{{File: "js/main.1234abcd.js", Line: 1, Column: 1}, {File: "js/10056.0be8ee7d.chunk.js", Line: 2, Column: 9}}
 	reject := func(r desktoperrors.Report) {
 		t.Helper()
-		data, err := json.Marshal(r)
+		data, err := encodeReport(r)
 		if err != nil {
 			t.Fatal(err)
 		}
 		checkDesktopResponse(t, f.request("POST", collectPath, string(data), ""), 400)
 	}
+	web.BuildID = "unknown"
 	reject(web)
-	bad := "unknown"
-	web.WebclientBuildID = &bad
-	reject(web)
-	build := "22222222-3333-4444-8555-123456789abc"
-	web.WebclientBuildID = &build
+	web.BuildID = "22222222-3333-4444-8555-123456789abc"
 	notWeb := web
 	notWeb.Process = "renderer"
-	reject(notWeb)
-	notWeb.Frames = []desktoperrors.Frame{}
 	reject(notWeb)
 	mixed := web
 	mixed.Frames = f.sample.Frames
@@ -495,7 +513,7 @@ func TestDesktopErrorsRateLimit(t *testing.T) {
 
 func TestDesktopErrorsWireContract(t *testing.T) {
 	f := newErrorFixture(t)
-	for _, header := range []string{"Authorization", "X-Device-Id", "X-Admin-Token", "X-Api-Key", "Cookie", "Referer"} {
+	for _, header := range []string{"X-Instance-ID", "X-Device-Id", "X-Admin-Token", "X-Api-Key", "Cookie", "Referer"} {
 		checkDesktopResponse(t, f.request("POST", collectPath, sampleReport, "", func(r *http.Request) { r.Header.Set(header, "untrusted-test-marker") }), 400)
 	}
 	f.send(t, f.sample)
@@ -511,17 +529,17 @@ func TestDesktopErrorsWireContract(t *testing.T) {
 	page := object(checkDesktopResponse(t, f.request("GET", issuesPath, "", "admin"), 200))
 	id := f.page(t, "").Items[0].ID
 	item := object(`{"brand":"zenmind","module":"updates","action":"verify-package","code":"UPDATE_CHECKSUM_MISMATCH",
-		"errorType":"Error","severity":"error","status":"open","version":"0.5.83","platform":"win32",
-		"firstSeen":1797060720000,"lastSeen":1797060720000,"events":1,"devices":1}`)
+		"errorType":"Error","severity":"error","status":"open","version":"0.5.83","os":"win32",
+		"firstSeen":1797060720000,"lastSeen":1797060720000,"events":1,"devices":1,"authenticated":0,"accounts":0,"host":"desktop"}`)
 	item["id"] = id
-	want := object(`{"total":1,"page":1,"pageSize":20,"summary":{"events":1,"devices":1,"issues":1,"fatal":0},
+	want := object(`{"total":1,"page":1,"pageSize":20,"summary":{"events":1,"devices":1,"issues":1,"fatal":0,"authenticated":0,"accounts":0},
 		"trend":[{"day":"2026-12-12","events":1}]}`)
 	want["items"] = []any{item}
 	if !reflect.DeepEqual(page, want) {
 		t.Fatalf("unexpected list contract: %v", page)
 	}
-	event := object(sampleReport)
-	delete(event, "deviceId")
+	raw, _ := json.Marshal(f.sample.Event)
+	event := object(string(raw))
 	detail := object(checkDesktopResponse(t, f.request("GET", issuesPath+"/"+id, "", "admin"), 200))
 	if !reflect.DeepEqual(detail, map[string]any{"issue": item, "events": []any{event}}) {
 		t.Fatalf("unexpected detail contract: %v", detail)
@@ -531,7 +549,7 @@ func TestDesktopErrorsWireContract(t *testing.T) {
 func TestDesktopErrorsDetailUsesListScopeBeforeLimit(t *testing.T) {
 	f := newErrorFixture(t)
 	old := f.sample
-	old.Platform, old.Version, old.Severity = "darwin", "0.5.82", "warning"
+	old.OS, old.Version, old.Severity = "darwin", "0.5.82", "warning"
 	old.OccurredAt -= 100
 	f.send(t, old)
 	for i := 2; i <= 21; i++ {
@@ -550,7 +568,7 @@ func TestDesktopErrorsDetailUsesListScopeBeforeLimit(t *testing.T) {
 		t.Fatal(all)
 	}
 	id := all.Items[0].ID
-	for _, q := range []string{"?platform=darwin", "?severity=warning", "?version=0.5.82", "?brand=zenmind&module=updates&version=0.5.82&status=open&platform=darwin&severity=warning&eventId=" + old.EventID} {
+	for _, q := range []string{"?os=darwin", "?severity=warning", "?version=0.5.82", "?brand=zenmind&module=updates&version=0.5.82&status=open&os=darwin&severity=warning&eventId=" + old.EventID} {
 		d := f.detail(t, id+q)
 		if d.Issue != f.page(t, q).Items[0] || d.Issue.Events != 1 || d.Issue.ErrorType != old.ErrorType || !reflect.DeepEqual(d.Events, []desktoperrors.Event{old.Event}) {
 			t.Fatal(q, d)
@@ -564,14 +582,14 @@ func TestDesktopErrorsDetailUsesListScopeBeforeLimit(t *testing.T) {
 	other.Process = "worker"
 	f.send(t, other)
 	path := issuesPath + "/" + id
-	for _, q := range []string{"?status=resolved", "?brand=cutej", "?module=services", "?eventId=" + other.EventID, "?eventId=" + old.EventID + "&platform=win32"} {
+	for _, q := range []string{"?status=resolved", "?brand=cutej", "?module=services", "?eventId=" + other.EventID, "?eventId=" + old.EventID + "&os=win32"} {
 		checkDesktopResponse(t, f.request("GET", path+q, "", "admin"), 404)
 	}
-	for _, q := range []string{"?page=1", "?pageSize=2", "?platform=darwin&platform=darwin", "?brand=invalid", "?q=x"} {
+	for _, q := range []string{"?page=1", "?pageSize=2", "?os=darwin&os=darwin", "?brand=invalid", "?q=x"} {
 		checkDesktopResponse(t, f.request("GET", path+q, "", "admin"), 400)
 	}
 	checkDesktopResponse(t, f.request("PUT", path, `{"status":"resolved"}`, "admin"), 200)
-	if f.detail(t, id+"?platform=win32").Issue.Status != "resolved" || f.detail(t, id+"?platform=darwin").Issue.Status != "resolved" || f.page(t, "?status=open").Summary.Events != 1 {
+	if f.detail(t, id+"?os=win32").Issue.Status != "resolved" || f.detail(t, id+"?os=darwin").Issue.Status != "resolved" || f.page(t, "?status=open").Summary.Events != 1 {
 		t.Fatal("status must affect exactly one whole issue")
 	}
 }

@@ -7,31 +7,37 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
 type Issue struct {
-	ID        string `json:"id"`
-	Brand     string `json:"brand"`
-	Module    string `json:"module"`
-	Action    string `json:"action"`
-	Code      string `json:"code"`
-	ErrorType string `json:"errorType"`
-	Severity  string `json:"severity"`
-	Status    string `json:"status"`
-	Version   string `json:"version"`
-	Platform  string `json:"platform"`
-	FirstSeen int64  `json:"firstSeen"`
-	LastSeen  int64  `json:"lastSeen"`
-	Events    int    `json:"events"`
-	Devices   int    `json:"devices"`
+	ID            string `json:"id"`
+	Brand         string `json:"brand"`
+	Module        string `json:"module"`
+	Action        string `json:"action"`
+	Code          string `json:"code"`
+	ErrorType     string `json:"errorType"`
+	Severity      string `json:"severity"`
+	Status        string `json:"status"`
+	Version       string `json:"version"`
+	OS            string `json:"os"`
+	Host          string `json:"host"`
+	FirstSeen     int64  `json:"firstSeen"`
+	LastSeen      int64  `json:"lastSeen"`
+	Events        int    `json:"events"`
+	Devices       int    `json:"devices"`
+	Authenticated int    `json:"authenticated"`
+	Accounts      int    `json:"accounts"`
 }
 
 type Summary struct {
-	Events  int `json:"events"`
-	Devices int `json:"devices"`
-	Issues  int `json:"issues"`
-	Fatal   int `json:"fatal"`
+	Events        int `json:"events"`
+	Devices       int `json:"devices"`
+	Authenticated int `json:"authenticated"`
+	Accounts      int `json:"accounts"`
+	Issues        int `json:"issues"`
+	Fatal         int `json:"fatal"`
 }
 
 type Day struct {
@@ -78,14 +84,34 @@ func (s *Store) filters(q url.Values, page *Page) (string, []any, error) {
 				page.PageSize = min(100, int(n))
 			}
 			continue
-		case "brand", "module", "status", "platform", "severity":
+		case "brand", "module", "status", "os", "severity":
 			allowed := map[string][]string{
-				"brand": brands, "module": modules, "status": statuses, "platform": platforms, "severity": severities,
+				"brand": brands, "module": modules, "status": statuses, "os": systems, "severity": severities,
 			}
-			if !slices.Contains(allowed[key], value) && !(s.service && (key == "module" || key == "platform" || key == "brand" && value == "service") && identifier.MatchString(value)) {
+			if !slices.Contains(allowed[key], value) && !(s.service && (key == "module" || key == "os" || key == "brand" && value == "service") && identifier.MatchString(value)) {
 				return "", nil, ErrInvalid
 			}
 			from += " AND " + key + " = ?"
+		case "authMode":
+			if s.service || (value != "anonymous" && value != "authenticated") {
+				return "", nil, ErrInvalid
+			}
+			if value == "anonymous" {
+				from += " AND e.account_ref IS NULL"
+			} else {
+				from += " AND e.account_ref IS NOT NULL"
+			}
+			continue
+		case "accountRef":
+			if s.service || !idPattern.MatchString(value) {
+				return "", nil, ErrInvalid
+			}
+			from += " AND e.account_ref=?"
+		case "host":
+			if !slices.Contains(hosts, value) {
+				return "", nil, ErrInvalid
+			}
+			from += " AND json_extract(e.detail,'$.host')=?"
 		case "version":
 			if (!s.service && !versionPattern.MatchString(value)) || !identifier.MatchString(value) {
 				return "", nil, ErrInvalid
@@ -104,22 +130,22 @@ func (s *Store) filters(q url.Values, page *Page) (string, []any, error) {
 	return from, args, nil
 }
 
-// Rank only matching events. The latest type, severity, platform and version must
+// Rank only matching events. The latest type, severity, os and version must
 // come from the same row, with receipt order breaking ties within a millisecond.
 func issues(ctx context.Context, tx *sql.Tx, from string, args []any, limit int, offset int64) ([]Issue, error) {
 	rows, err := tx.QueryContext(ctx, `
 		WITH ranked AS (
-			SELECT i.id, e.rowid AS event_row, e.device_hash, e.occurred_at,
+			SELECT i.id, e.rowid AS event_row, e.device_hash, e.account_ref, e.occurred_at,
 				row_number() OVER (PARTITION BY i.id ORDER BY e.occurred_at DESC, e.rowid DESC) AS rank
 			`+from+`
 		), page AS (
 			SELECT id, max(event_row) FILTER (WHERE rank=1) AS latest,
 				min(occurred_at) AS first_seen, max(occurred_at) AS last_seen,
-				count(*) AS events, count(DISTINCT device_hash) AS devices
+				count(*) AS events, count(DISTINCT device_hash) AS devices,count(account_ref) AS authenticated,count(DISTINCT account_ref) AS accounts
 			FROM ranked GROUP BY id ORDER BY last_seen DESC, id LIMIT ? OFFSET ?
 		)
 		SELECT i.id, i.brand, i.module, i.action, i.code, json_extract(e.detail, '$.errorType'), i.status,
-			e.severity, e.version, e.platform, p.first_seen, p.last_seen, p.events, p.devices
+			e.severity, e.version, e.os, p.first_seen, p.last_seen, p.events, p.devices,p.authenticated,p.accounts,json_extract(e.detail,'$.host')
 		FROM page p JOIN desktop_error_issue i ON i.id = p.id
 		JOIN desktop_error_event e ON e.rowid = p.latest
 		ORDER BY p.last_seen DESC, p.id`, append(args, limit, offset)...)
@@ -131,7 +157,7 @@ func issues(ctx context.Context, tx *sql.Tx, from string, args []any, limit int,
 	for rows.Next() {
 		var i Issue
 		if err := rows.Scan(&i.ID, &i.Brand, &i.Module, &i.Action, &i.Code, &i.ErrorType, &i.Status,
-			&i.Severity, &i.Version, &i.Platform, &i.FirstSeen, &i.LastSeen, &i.Events, &i.Devices); err != nil {
+			&i.Severity, &i.Version, &i.OS, &i.FirstSeen, &i.LastSeen, &i.Events, &i.Devices, &i.Authenticated, &i.Accounts, &i.Host); err != nil {
 			return nil, err
 		}
 		result = append(result, i)
@@ -157,8 +183,8 @@ func (s *Store) List(ctx context.Context, q url.Values, now time.Time) (*Page, e
 	summary := &result.Summary
 	err = tx.QueryRowContext(ctx, `
 		SELECT count(*), count(DISTINCT e.device_hash), count(DISTINCT i.id),
-			count(*) FILTER (WHERE e.severity='fatal')`+from, args...).
-		Scan(&summary.Events, &summary.Devices, &summary.Issues, &summary.Fatal)
+			count(*) FILTER (WHERE e.severity='fatal'),count(e.account_ref),count(DISTINCT e.account_ref)`+from, args...).
+		Scan(&summary.Events, &summary.Devices, &summary.Issues, &summary.Fatal, &summary.Authenticated, &summary.Accounts)
 	if err != nil {
 		return nil, err
 	}
@@ -190,7 +216,7 @@ func (s *Store) List(ctx context.Context, q url.Values, now time.Time) (*Page, e
 	return result, rows.Err()
 }
 
-func (s *Store) Detail(ctx context.Context, id string, q url.Values, now time.Time) (*Detail, error) {
+func (s *Store) Detail(ctx context.Context, id string, q url.Values, now time.Time, viewAccounts bool) (*Detail, error) {
 	if !idPattern.MatchString(id) {
 		return nil, ErrNotFound
 	}
@@ -216,7 +242,12 @@ func (s *Store) Detail(ctx context.Context, id string, q url.Values, now time.Ti
 		return nil, ErrNotFound
 	}
 	result := &Detail{Issue: items[0]}
-	rows, err := tx.QueryContext(ctx, "SELECT e.detail"+from+" ORDER BY e.occurred_at DESC, e.rowid DESC LIMIT 20", args...)
+	projection := "e.detail"
+	if viewAccounts {
+		projection += ",a.ref,a.subject,a.name"
+		from = strings.Replace(from, " WHERE 1=1", " LEFT JOIN report_account a ON a.ref=e.account_ref WHERE 1=1", 1)
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT "+projection+from+" ORDER BY e.occurred_at DESC, e.rowid DESC LIMIT 20", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -224,11 +255,19 @@ func (s *Store) Detail(ctx context.Context, id string, q url.Values, now time.Ti
 	for rows.Next() {
 		var detail []byte
 		var event Event
-		if err := rows.Scan(&detail); err != nil {
+		var ref, subject, name sql.NullString
+		fields := []any{&detail}
+		if viewAccounts {
+			fields = append(fields, &ref, &subject, &name)
+		}
+		if err := rows.Scan(fields...); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(detail, &event); err != nil {
 			return nil, err
+		}
+		if ref.Valid {
+			event.Account = &Account{Ref: ref.String, Subject: subject.String, Name: name.String}
 		}
 		result.Events = append(result.Events, event)
 	}
@@ -266,13 +305,15 @@ func (s *Store) History(ctx context.Context, id string) ([]Change, error) {
 }
 
 type Daily struct {
-	Day   string `json:"day"`
-	Total int    `json:"total"`
-	Fatal int    `json:"fatal"`
+	Day                string `json:"day"`
+	Total              int    `json:"total"`
+	Fatal              int    `json:"fatal"`
+	Authenticated      int    `json:"authenticated"`
+	AuthenticatedFatal int    `json:"authenticatedFatal"`
 }
 
 func (s *Store) DailyStats(ctx context.Context, now time.Time) ([]Daily, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT day,total,fatal FROM daily WHERE day>=date(?/1000,'unixepoch','-179 days') ORDER BY day", now.UnixMilli())
+	rows, err := s.db.QueryContext(ctx, "SELECT day,total,fatal,authenticated,authenticated_fatal FROM daily WHERE day>=date(?/1000,'unixepoch','-179 days') ORDER BY day", now.UnixMilli())
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +321,7 @@ func (s *Store) DailyStats(ctx context.Context, now time.Time) ([]Daily, error) 
 	out := []Daily{}
 	for rows.Next() {
 		var c Daily
-		if err := rows.Scan(&c.Day, &c.Total, &c.Fatal); err != nil {
+		if err := rows.Scan(&c.Day, &c.Total, &c.Fatal, &c.Authenticated, &c.AuthenticatedFatal); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -293,4 +334,82 @@ func (s *Store) Clean(ctx context.Context, now time.Time) error {
 	}
 	_, err := s.db.ExecContext(ctx, "DELETE FROM daily WHERE day<date(?/1000,'unixepoch','-179 days')", now.UnixMilli())
 	return err
+}
+
+type AccountImpact struct {
+	Account
+	Events   int   `json:"events"`
+	LastSeen int64 `json:"lastSeen"`
+}
+type AccountPage struct {
+	Items    []AccountImpact `json:"items"`
+	Page     int             `json:"page"`
+	PageSize int             `json:"pageSize"`
+	Total    int             `json:"total"`
+}
+
+// Aggregate before pagination, independent of the 20 samples returned by Detail.
+func (s *Store) Accounts(ctx context.Context, id string, q url.Values, now time.Time) (*AccountPage, error) {
+	if !idPattern.MatchString(id) || s.service {
+		return nil, ErrInvalid
+	}
+	page := Page{Page: 1, PageSize: 20}
+	from, args, err := s.filters(q, &page)
+	if err != nil {
+		return nil, err
+	}
+	if err = s.expire(ctx, now); err != nil {
+		return nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	from += " AND i.id=? AND e.account_ref IS NOT NULL"
+	args = append(args, id)
+	out := &AccountPage{Items: []AccountImpact{}, Page: page.Page, PageSize: page.PageSize}
+	if err = tx.QueryRowContext(ctx, "SELECT count(DISTINCT e.account_ref)"+from, args...).Scan(&out.Total); err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `WITH hits AS (SELECT e.account_ref,count(*) AS n,max(e.occurred_at) AS last`+from+` GROUP BY e.account_ref)
+ SELECT ref,subject,name,n,last FROM hits JOIN report_account ON ref=account_ref ORDER BY last DESC,ref LIMIT ? OFFSET ?`, append(args, page.PageSize, int64(page.Page-1)*int64(page.PageSize))...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a AccountImpact
+		if err = rows.Scan(&a.Ref, &a.Subject, &a.Name, &a.Events, &a.LastSeen); err != nil {
+			return nil, err
+		}
+		out.Items = append(out.Items, a)
+	}
+	return out, rows.Err()
+}
+
+// Search text arrives in a POST body so it stays out of URLs and access logs.
+func (s *Store) SearchAccounts(ctx context.Context, text string, now time.Time) ([]Account, error) {
+	if s.service || text == "" || len(text) > 256 || strings.ContainsRune(text, 0) {
+		return nil, ErrInvalid
+	}
+	if err := s.expire(ctx, now); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT ref,subject,name FROM report_account WHERE
+ instr(lower(subject),lower(?))>0 OR instr(lower(name),lower(?))>0
+ ORDER BY subject=? DESC,name,subject,ref LIMIT 20`, text, text, text)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Account{}
+	for rows.Next() {
+		var a Account
+		if err = rows.Scan(&a.Ref, &a.Subject, &a.Name); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }

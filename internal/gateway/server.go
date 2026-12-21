@@ -4,8 +4,8 @@ package gateway
 import (
 	"context"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
-	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -31,6 +31,8 @@ type Config struct {
 	Proxies                       []string
 	Secure                        bool
 	UI                            fs.FS
+	SSOIssuer, SSOAudience        string
+	SSOPublicKey                  *rsa.PublicKey
 }
 type Gateway struct {
 	desktopErrors      *desktoperrors.Store
@@ -45,9 +47,9 @@ type Project struct {
 	Environment string `json:"environment"`
 	Kind        string `json:"kind"`
 	Enabled     bool   `json:"enabled"`
-	Legacy      bool   `json:"legacy"`
-	digest      []byte
-	gateway     *Gateway
+
+	digest  []byte
+	gateway *Gateway
 }
 type Hub struct {
 	cfg      Config
@@ -92,22 +94,22 @@ func (h *Hub) init(password string) error {
  CREATE TABLE IF NOT EXISTS accounts(username TEXT PRIMARY KEY, password BLOB NOT NULL, project TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS sessions(digest BLOB PRIMARY KEY, username TEXT NOT NULL, expires INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, environment TEXT NOT NULL, kind TEXT NOT NULL,
- enabled INTEGER NOT NULL, legacy INTEGER NOT NULL, token_hash BLOB, UNIQUE(name,environment));
- CREATE UNIQUE INDEX IF NOT EXISTS one_legacy ON projects(legacy) WHERE legacy=1;`)
+ enabled INTEGER NOT NULL, token_hash BLOB, UNIQUE(name,environment));
+`)
 	if err != nil {
 		return err
 	}
 	if err = h.bootstrap(password); err != nil {
 		return err
 	}
-	rows, err := h.db.Query("SELECT id,name,environment,kind,enabled,legacy,token_hash FROM projects")
+	rows, err := h.db.Query("SELECT id,name,environment,kind,enabled,token_hash FROM projects")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var p Project
-		if err = rows.Scan(&p.ID, &p.Name, &p.Environment, &p.Kind, &p.Enabled, &p.Legacy, &p.digest); err != nil {
+		if err = rows.Scan(&p.ID, &p.Name, &p.Environment, &p.Kind, &p.Enabled, &p.digest); err != nil {
 			return err
 		}
 		if err = h.attach(&p); err != nil {
@@ -118,6 +120,9 @@ func (h *Hub) init(password string) error {
 	return rows.Err()
 }
 func (h *Hub) attach(p *Project) error {
+	if p.Kind != "client" && p.Kind != "service" {
+		return errors.New("invalid project kind")
+	}
 	if id, err := hex.DecodeString(p.ID); err != nil || len(id) != 16 {
 		return errors.New("invalid project id")
 	}
@@ -126,7 +131,7 @@ func (h *Hub) attach(p *Project) error {
 		return err
 	}
 	g := &Gateway{desktopErrors: s, proxies: h.cfg.Proxies, reportNow: time.Now}
-	if p.Kind == "desktop" && h.cfg.MapsDir != "" {
+	if p.Kind == "client" && h.cfg.MapsDir != "" {
 		g.resolveErrorFrames = errormaps.New(filepath.Join(h.cfg.MapsDir, p.ID)).Resolve
 	}
 	p.gateway = g
@@ -201,9 +206,7 @@ func (h *Hub) Handler() http.Handler {
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
-	for _, path := range []string{desktopErrorPath, "/api/v1/events", "/api/v1/projects/{project}/events"} {
-		r.Post(path, h.collect)
-	}
+	r.Post("/api/v1/events", h.collect)
 	r.Post("/admin/auth/login", h.login)
 	r.Group(func(r chi.Router) {
 		r.Use(h.auth)
@@ -216,11 +219,11 @@ func (h *Hub) Handler() http.Handler {
 		r.Get("/admin/users", h.accounts)
 		r.Post("/admin/users", h.accounts)
 		r.Delete("/admin/users/{username}", h.accounts)
-		for _, base := range []string{"/admin/issues", "/admin/desktop-errors"} {
-			r.Get(base, h.issues)
-			r.Get(base+"/{id}", h.issues)
-			r.Put(base+"/{id}", h.issues)
-		}
+		r.Get("/admin/issues", h.issues)
+		r.Get("/admin/issues/{id}", h.issues)
+		r.Put("/admin/issues/{id}", h.issues)
+		r.Get("/admin/issues/{id}/accounts", h.issues)
+		r.Post("/admin/report-accounts/search", h.issues)
 		r.Get("/admin/issues/{id}/history", h.issues)
 		r.Get("/admin/stats/daily", h.issues)
 	})
@@ -231,68 +234,45 @@ func (h *Hub) Handler() http.Handler {
 	}
 	return r
 }
-func (h *Hub) lookup(id string, legacy bool) (Project, bool) {
+func (h *Hub) lookup(id string) (Project, bool) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	if legacy {
-		for _, p := range h.projects {
-			if p.Legacy {
-				return p, true
-			}
-		}
-		return Project{}, false
-	}
 	p, ok := h.projects[id]
 	return p, ok
 }
-func (h *Hub) collect(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "project")
-	if id == "" {
-		id = r.Header.Get("X-Project-ID")
-	}
-	legacy := r.URL.Path == desktopErrorPath
-	p, ok := h.lookup(id, legacy)
-	if !ok || !p.Enabled {
-		writeError(w, 404, "Collector not available")
-		return
-	}
-	g := p.gateway
-	if p.Kind == "desktop" {
-		g.reportDesktopError(w, r)
-		return
-	}
-	if !g.allowReport(w, r) {
-		return
-	}
-	auth := r.Header.Get("Authorization")
-	if !strings.HasPrefix(auth, "Bearer ") || subtle.ConstantTimeCompare(hash(strings.TrimPrefix(auth, "Bearer ")), p.digest) != 1 {
-		writeError(w, 401, "Invalid project token")
-		return
-	}
-	body, ok := desktopBody(w, r, desktoperrors.MaxBytes)
-	if !ok {
-		return
-	}
-	if err := g.desktopErrors.RecordService(r.Context(), body, g.reportNow()); err != nil {
-		desktopErrorsFailure(w, err)
-		return
-	}
-	w.WriteHeader(204)
-}
 func (h *Hub) issues(w http.ResponseWriter, r *http.Request) {
 	id := r.Header.Get("X-Project-ID")
-	p, ok := h.lookup(id, id == "" && strings.HasPrefix(r.URL.Path, "/admin/desktop-errors"))
+	p, ok := h.lookup(id)
 	u := current(r)
-	if !ok || u.Project != "" && u.Project != p.ID {
+	if len(r.Header.Values("X-Project-ID")) != 1 || !ok || u.Project != "" && u.Project != p.ID {
 		writeError(w, 403, "Project access denied")
 		return
 	}
-	if r.Method == http.MethodPut && u.Project != "" {
+	if r.Method != http.MethodGet && u.Project != "" {
 		writeError(w, 403, "Read only")
 		return
 	}
 	g := p.gateway
 	if !g.desktopErrorsAvailable(w) {
+		return
+	}
+	if r.Method == http.MethodPost {
+		if p.Kind != "client" {
+			writeError(w, 403, "Account access denied")
+			return
+		}
+		var in struct {
+			Search string `json:"search"`
+		}
+		if !readJSON(w, r, &in) {
+			return
+		}
+		matches, err := g.desktopErrors.SearchAccounts(r.Context(), strings.TrimSpace(in.Search), g.reportNow())
+		if err != nil {
+			desktopErrorsFailure(w, err)
+			return
+		}
+		writeJSON(w, 200, matches)
 		return
 	}
 	if chi.RouteContext(r.Context()).RoutePattern() == "/admin/issues/{id}/history" || r.URL.Path == "/admin/stats/daily" {
@@ -310,5 +290,5 @@ func (h *Hub) issues(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, v)
 		return
 	}
-	g.adminDesktopErrors(w, r)
+	g.adminDesktopErrors(w, r, p.Kind == "client", u.Project == "")
 }
