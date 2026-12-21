@@ -1,15 +1,18 @@
 FROM node:22-alpine AS web
 WORKDIR /web
-COPY error-hub-website/package*.json ./
+COPY --from=website /package*.json ./
 RUN npm ci --no-fund --no-audit
-COPY error-hub-website/ ./
+COPY --from=website /index.html /tsconfig.json /vite.config.ts ./
+COPY --from=website /src/ ./src/
 RUN npm run build
 
 FROM golang:1.26-alpine AS build
 WORKDIR /src
-COPY error-hub-server/go.* ./
+COPY go.* ./
 RUN go mod download
-COPY error-hub-server/ ./
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+COPY ui/ ./ui/
 COPY --from=web /web/dist ./ui/dist
 RUN CGO_ENABLED=0 go build -trimpath -tags embed_ui -o /error-hub ./cmd/error-hub
 

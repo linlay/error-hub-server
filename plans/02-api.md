@@ -18,7 +18,7 @@
 - `occurredAt` 是 Unix 毫秒。已满 30 天或超过未来 5 分钟的事件被拒绝，允许的未来时间按接收时间记录。
 - `app.version` 为客户端三段数字版本。`app.buildId` 为小写 UUID v4 或 `unknown`。客户端可指定 `app.brand` 为 `zenmind`（默认）或 `cutej`。服务端版本和构建编号允许短标识符。
 - `runtime.host` 取 desktop、browser、mobile 或服务端的 server。`hostVersion` 可选。`os` 取 darwin、win32、linux、ios、android。`arch` 取 x64、amd64、arm64、unknown。WebClient 使用本项目的 `app.buildId` 与 `process=webclient`，后端使用 `process=service`。
-- `error` 包含 severity、module、action、code、type、frames。客户端枚举和路径见[校验代码](../error-hub-server/internal/desktoperrors/report.go)。frames 和顶层 breadcrumbs 必填，可传空数组，最多各 20 项。帧只含打包文件的安全相对路径、从 1 开始的行号和列号。客户端禁止自由文本。后端 breadcrumbs 为空，可附加已脱敏、最多 512 字节的 `error.message`。
+- `error` 包含 severity、module、action、code、type、frames。客户端枚举和路径见[校验代码](../internal/desktoperrors/report.go)。frames 和顶层 breadcrumbs 必填，可传空数组，最多各 20 项。帧只含打包文件的安全相对路径、从 1 开始的行号和列号。客户端禁止自由文本。后端 breadcrumbs 为空，可附加已脱敏、最多 512 字节的 `error.message`。
 - 认证客户端同时在顶层设置 `requireAuth: true`。缺失凭证返回 401。携带凭证时无条件验证。账号只从校验后的凭证取得。匿名事件不携带凭证，`requireAuth` 省略或为 false。
 
 成功或重复命中已保留的事件 ID 返回 204。首次入库的身份和发生时间不可通过重试覆盖。400 表示协议错误，401 表示凭证无效，403 表示项目或权限不匹配，404 表示项目不可用，413 表示过大，415 表示格式错误。超时、408、429、5xx 使用同一个事件 ID 有限退避，遵循 Retry-After。客户端绝不能因错误改用匿名模式。
@@ -39,7 +39,7 @@
 
 Error Hub 用部署指定的 RSA 公钥验证 RS256 JWT，要求 `typ=at+jwt`、`iss`、`aud`、非空 `sub`、`iat`、`exp`、`project_id` 和 `errors:write` 权限，签发到到期最多 15 分钟。可选 `name` 用于展示。仅允许一个受众和 `errors:write` 一个权限。JWT 校验在本地完成，若需即时撤销还需签发方提供在线状态验证。服务端项目令牌只保存在可信后端，禁止打包进本地 Platform 或 Desktop。
 
-Desktop 保留脱敏队列最多 7 天、200 条、2 MiB。401 时重新换票一次，仍失败则暂停等待新的有效会话。退出或切换账号清空关联队列，关闭或改变授权清除旧标识和队列。构建时可设置 `ERROR_HUB_BUILD_ID` 与[私有源码映射归档](../error-hub-server/internal/errormaps/README.md)对齐。
+Desktop 保留脱敏队列最多 7 天、200 条、2 MiB。401 时重新换票一次，仍失败则暂停等待新的有效会话。退出或切换账号清空关联队列，关闭或改变授权清除旧标识和队列。构建时可设置 `ERROR_HUB_BUILD_ID` 与[私有源码映射归档](../internal/errormaps/README.md)对齐。
 
 ## 管理台接口
 

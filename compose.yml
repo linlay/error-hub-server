@@ -1,6 +1,9 @@
 services:
   error-hub:
-    build: .
+    build:
+      context: .
+      additional_contexts:
+        website: ../error-hub-website
     image: error-hub:0.1.0
     environment:
       ERROR_HUB_SSO_ISSUER: ${ERROR_HUB_SSO_ISSUER:-}

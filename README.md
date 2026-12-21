@@ -6,7 +6,7 @@
 
 此版本使用全新协议和数据库结构。请使用空的 `DATA_DIR` 或本版创建的数据目录，已有开发数据请另行保存。
 
-在项目根目录执行以下命令。开发环境使用 macOS 或 Linux、Go 1.26、Node.js 22.12 或更高版本、npm 和 make。
+将本仓库与 [error-hub-website](https://github.com/linlay/error-hub-website) 克隆到同一父目录，保留默认目录名。以下命令在 `error-hub-server` 中执行。开发环境使用 macOS 或 Linux、Go 1.26、Node.js 22.12 或更高版本、npm 和 make。
 
 ```sh
 make build
@@ -18,7 +18,7 @@ make build
 3. 复制上报地址及 `X-Project-ID`。服务端项目还须保存仅展示一次的令牌。接入说明给出了可直接试发的请求。若遗失令牌，在项目设置里轮换并更新发送端。
 4. 上报后点击“查看异常”，在详情里查看样本、调用位置和状态变化。需要分发查看权限时，可为成员创建限定在单个项目的只读账号。
 
-[管理台预览](plans/preview.png) · [手机预览](plans/preview-mobile.png) · [架构与迁移记录](plans/01-architecture.md) · [上报和管理 API](plans/02-api.md) · [源码定位归档](error-hub-server/internal/errormaps/README.md)
+[管理台预览](plans/preview.png) · [手机预览](plans/preview-mobile.png) · [架构与迁移记录](plans/01-architecture.md) · [上报和管理 API](plans/02-api.md) · [源码定位归档](internal/errormaps/README.md)
 
 ## 管理台外观与操作
 
@@ -46,6 +46,8 @@ make build
 
 ## 容器运行
 
+使用 Docker Compose 2.17 或更高版本。Compose 将相邻的 `../error-hub-website` 作为独立构建上下文。单独构建镜像可运行 `docker buildx build --build-context website=../error-hub-website --load -t error-hub:0.1.0 .`。
+
 ```sh
 docker compose up --build -d
 docker compose exec error-hub cat /data/initial-password.txt
@@ -54,6 +56,8 @@ docker compose exec error-hub cat /data/initial-password.txt
 第二条命令只在私有终端中用于首次登录。Compose 使用命名卷 `error-hub-data`，与直接运行时的本地数据目录相互独立。端口默认只发布到本机，可用 `ERROR_HUB_PORT` 更改。挂载映射时增加只读卷并在容器内配置 `ERROR_MAPS_DIR`。
 
 ## 开发与验证
+
+只开发 API 时，可单独克隆本仓库，运行 `make test` 或 `go run ./cmd/error-hub`。嵌入管理网页的构建和浏览器测试需要相邻的前端仓库。
 
 - `make run` 构建 React 管理台并嵌入 Go 二进制后启动。运行时不需要 Node.js。
 - `make test` 运行 Go 竞态测试和静态检查。`make check` 还会构建并运行真实浏览器回归。测试使用临时目录和独立端口。

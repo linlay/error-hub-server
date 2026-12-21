@@ -205,7 +205,7 @@ func TestHistoryAfterExpiryAndGapDays(t *testing.T) {
 func TestSharedContracts(t *testing.T) {
 	for _, kind := range []string{"client", "service"} {
 		t.Run(kind, func(t *testing.T) {
-			wire, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "v1", kind+".json"))
+			wire, err := os.ReadFile(filepath.Join("..", "..", "contracts", "v1", kind+".json"))
 			if err != nil {
 				t.Fatal(err)
 			}

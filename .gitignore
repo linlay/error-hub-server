@@ -23,8 +23,8 @@ data/
 
 # Go and Vite build output
 /bin/
-/error-hub-server/error-hub
-/error-hub-server/error-hub.exe
+/error-hub
+/error-hub.exe
 node_modules/
 dist/
 *.tsbuildinfo
