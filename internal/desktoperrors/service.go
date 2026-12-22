@@ -29,6 +29,6 @@ func validateService(e *Event) bool {
 		e.Message = "[redacted]"
 	}
 	e.Brand = "service"
-	e.AuthMode = "service"
+	e.Attribution = "service"
 	return true
 }

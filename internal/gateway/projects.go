@@ -48,6 +48,9 @@ func (h *Hub) collectorProject(r *http.Request, body *desktoperrors.Envelope) (P
 	if !ok || !p.Enabled || (len(ids) == 0 && (p.Kind != "client" || p.Brand != brand || p.Name != names[0] || p.Environment != envs[0])) {
 		return Project{}, 404
 	}
+	if len(ids) != 0 && desktoperrors.ProjectSource(p.Kind, p.Name).DesktopSource() {
+		return Project{}, 400
+	}
 	return p, 0
 }
 

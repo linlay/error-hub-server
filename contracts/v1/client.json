@@ -1,7 +1,7 @@
 {
   "eventId": "00000000000000000000000000000001",
   "occurredAt": 1797060720000,
-  "requireAuth": false,
+  "userId": "zenmind-user:6",
   "app": {
     "brand": "zenmind",
     "version": "0.5.89",

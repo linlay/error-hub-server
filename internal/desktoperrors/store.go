@@ -62,8 +62,8 @@ func (s *Store) expire(ctx context.Context, now time.Time) error {
 	return err
 }
 
-func (s *Store) Record(ctx context.Context, data *Envelope, instance string, account *Account, now time.Time) error {
-	r, err := decodeReport(data, instance, s.source, account, now)
+func (s *Store) Record(ctx context.Context, data *Envelope, instance string, now time.Time) error {
+	r, err := decodeReport(data, instance, s.source, now)
 	if err != nil {
 		return err
 	}
@@ -104,8 +104,8 @@ func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
 	var ref *string
 	if account != nil {
 		var key string
-		err = tx.QueryRowContext(ctx, `INSERT INTO report_account(ref,issuer,subject,name) VALUES(lower(hex(randomblob(16))),?,?,?)
- ON CONFLICT(issuer,subject) DO UPDATE SET name=excluded.name RETURNING ref`, account.Issuer, account.Subject, account.Name).Scan(&key)
+		err = tx.QueryRowContext(ctx, `INSERT INTO report_account(ref,subject) VALUES(lower(hex(randomblob(16))),?)
+ ON CONFLICT(subject) DO UPDATE SET subject=excluded.subject RETURNING ref`, account.Subject).Scan(&key)
 		if err != nil {
 			return err
 		}
@@ -124,11 +124,11 @@ func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
 		// A duplicate may claim a different issue. Roll back even that new issue.
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO daily(day,total,fatal,authenticated,authenticated_fatal)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO daily(day,total,fatal,associated,associated_fatal)
  VALUES(date(?/1000,'unixepoch'),1,?,?,?) ON CONFLICT(day) DO UPDATE SET
  total=total+1, fatal=fatal+excluded.fatal,
- authenticated=authenticated+excluded.authenticated,
- authenticated_fatal=authenticated_fatal+excluded.authenticated_fatal`,
+ associated=associated+excluded.associated,
+ associated_fatal=associated_fatal+excluded.associated_fatal`,
 		r.OccurredAt, r.Severity == "fatal", account != nil, account != nil && r.Severity == "fatal"); err != nil {
 		return err
 	}

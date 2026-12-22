@@ -43,7 +43,7 @@ func TestDesktopErrorsPersistentProjection(t *testing.T) {
 	s := testStore(t, path)
 	now := time.Now()
 	data := reportAt(t, now, 1)
-	if err := s.Record(ctx, data, "12345678123456781234567812345678", nil, now); err != nil {
+	if err := s.Record(ctx, data, "12345678123456781234567812345678", now); err != nil {
 		t.Fatal(err)
 	}
 	var id string
@@ -63,7 +63,7 @@ func TestDesktopErrorsPersistentProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened := testStore(t, path)
-	if err := reopened.Record(ctx, data, "12345678123456781234567812345678", nil, now); err != nil {
+	if err := reopened.Record(ctx, data, "12345678123456781234567812345678", now); err != nil {
 		t.Fatal(err)
 	}
 	d, err := reopened.Detail(ctx, id, nil, now, false)
@@ -81,14 +81,14 @@ func TestDesktopErrorsTransactionRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := reportAt(t, now, 1)
-	if err := s.Record(ctx, data, "12345678123456781234567812345678", nil, now); err == nil {
+	if err := s.Record(ctx, data, "12345678123456781234567812345678", now); err == nil {
 		t.Fatal("failed write acknowledged")
 	}
 	checkCounts(t, s, 0, 0)
 	if _, err := s.db.Exec("DROP TRIGGER simulate_error"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Record(ctx, data, "12345678123456781234567812345678", nil, now); err != nil {
+	if err := s.Record(ctx, data, "12345678123456781234567812345678", now); err != nil {
 		t.Fatal(err)
 	}
 	checkCounts(t, s, 1, 1)
@@ -99,7 +99,7 @@ func TestDesktopErrorsRetention(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC()
 	for i := range 2 {
-		if err := s.Record(ctx, reportAt(t, now.Add(-time.Duration(i)*time.Hour), i), "12345678123456781234567812345678", nil, now); err != nil {
+		if err := s.Record(ctx, reportAt(t, now.Add(-time.Duration(i)*time.Hour), i), "12345678123456781234567812345678", now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -131,7 +131,7 @@ func TestDesktopErrorsCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCounts(t, s, maxEvents, 2)
-	if err := s.Record(t.Context(), reportAt(t, now, maxEvents+1), "12345678123456781234567812345678", nil, now); err != nil {
+	if err := s.Record(t.Context(), reportAt(t, now, maxEvents+1), "12345678123456781234567812345678", now); err != nil {
 		t.Fatal(err)
 	}
 	checkCounts(t, s, maxEvents, 2)
@@ -146,7 +146,7 @@ func TestDesktopErrorsCapacity(t *testing.T) {
 	for i := range 8 {
 		data := reportAt(t, now, maxEvents+2+i/2)
 		wg.Go(func() {
-			if err := s.Record(t.Context(), data, "12345678123456781234567812345678", nil, now); err != nil {
+			if err := s.Record(t.Context(), data, "12345678123456781234567812345678", now); err != nil {
 				t.Error(err)
 			}
 		})
@@ -166,7 +166,7 @@ func TestHistoryAfterExpiryAndGapDays(t *testing.T) {
 	s := testStore(t, filepath.Join(t.TempDir(), "retention.sqlite"))
 	now := time.Now().UTC()
 	for i := 0; i <= 2; i += 2 {
-		if err := s.Record(ctx, reportAt(t, now.Add(-time.Duration(i)*24*time.Hour), i), "12345678123456781234567812345678", nil, now); err != nil {
+		if err := s.Record(ctx, reportAt(t, now.Add(-time.Duration(i)*24*time.Hour), i), "12345678123456781234567812345678", now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -186,7 +186,7 @@ func TestHistoryAfterExpiryAndGapDays(t *testing.T) {
 	if stats, err := s.DailyStats(ctx, future); err != nil || len(stats) != 2 {
 		t.Fatal("daily totals did not survive")
 	}
-	if err = s.Record(ctx, reportAt(t, future, 3), "12345678123456781234567812345678", nil, future); err != nil {
+	if err = s.Record(ctx, reportAt(t, future, 3), "12345678123456781234567812345678", future); err != nil {
 		t.Fatal(err)
 	}
 	h, err := s.History(ctx, id)
@@ -209,7 +209,10 @@ func TestSharedContracts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r, err := decodeReport(ParseEnvelope(wire), "11111111111111111111111111111111", ProjectSource(kind, ""), nil, time.UnixMilli(1797060720000))
+			r, err := decodeReport(ParseEnvelope(wire), "11111111111111111111111111111111", ProjectSource(kind, "zenmind-desktop"), time.UnixMilli(1797060720000))
+			if kind == "client" && (r.Account == nil || r.Account.Subject != "zenmind-user:6") {
+				t.Fatal("missing account")
+			}
 			if err != nil || r.Host == "" || r.OS == "" || len(r.Frames) != 1 {
 				t.Fatal(r, err)
 			}

@@ -35,6 +35,10 @@ func ProjectSource(kind, name string) Source {
 	return Client
 }
 
+func (s Source) DesktopSource() bool {
+	return s == Desktop || s == WebClient || s == Platform
+}
+
 var goFile = regexp.MustCompile("^(internal/([a-zA-Z0-9_]+/)*|cmd/agent-platform/)[a-zA-Z0-9_]+[.]go$")
 
 func (s Source) accept(e *Event) bool {
@@ -42,7 +46,6 @@ func (s Source) accept(e *Event) bool {
 		len(e.Breadcrumbs) != 0 || e.HostVersion != "" {
 		return false
 	}
-	e.AuthMode = "anonymous"
 	if s == Mobile {
 		if e.Host != "mobile" || e.Process != "react-native" || (e.OS != "android" && e.OS != "ios") ||
 			!slices.Contains(errorTypes, e.ErrorType) {
