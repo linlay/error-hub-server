@@ -23,9 +23,9 @@ func testStore(t *testing.T, path string) *Store {
 	return store
 }
 
-func reportAt(t *testing.T, when time.Time, n int) []byte {
+func reportAt(t *testing.T, when time.Time, n int) *Envelope {
 	t.Helper()
-	return []byte(fmt.Sprintf(`{"eventId":"%032x","occurredAt":%d,"app":{"brand":"cutej","version":"0.5.83","buildId":"unknown"},"runtime":{"host":"desktop","os":"darwin","arch":"arm64","process":"service"},"error":{"module":"agent-platform","action":"health-check","severity":"error","code":"SERVICE_UNAVAILABLE","type":"Error","frames":[]},"breadcrumbs":[]}`, n, when.UnixMilli()))
+	return ParseEnvelope([]byte(fmt.Sprintf(`{"eventId":"%032x","occurredAt":%d,"app":{"brand":"cutej","version":"0.5.83","buildId":"unknown"},"runtime":{"host":"desktop","os":"darwin","arch":"arm64","process":"service"},"error":{"module":"agent-platform","action":"health-check","severity":"error","code":"SERVICE_UNAVAILABLE","type":"Error","frames":[]},"breadcrumbs":[]}`, n, when.UnixMilli())))
 }
 func checkCounts(t *testing.T, store *Store, wantEvents, wantIssues int) {
 	t.Helper()
@@ -209,10 +209,37 @@ func TestSharedContracts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r, err := decodeReport(wire, "11111111111111111111111111111111", kind == "service", nil, time.UnixMilli(1797060720000))
+			r, err := decodeReport(ParseEnvelope(wire), "11111111111111111111111111111111", ProjectSource(kind, ""), nil, time.UnixMilli(1797060720000))
 			if err != nil || r.Host == "" || r.OS == "" || len(r.Frames) != 1 {
 				t.Fatal(r, err)
 			}
 		})
+	}
+}
+
+func TestIssueGroupingBySource(t *testing.T) {
+	event := Event{Code: "RENDER_FAILED", OS: "ios", BuildID: "a", Frames: []Frame{{File: "mobile/ios.hbc", Line: 1, Column: 5}}}
+	other := event
+	other.BuildID = "b"
+	if event.issueID(Mobile) == other.issueID(Mobile) {
+		t.Fatal("different JS builds merged")
+	}
+	event.Code, other.Code = "DATABASE_INIT_FAILED", "DATABASE_INIT_FAILED"
+	if event.issueID(Mobile) != other.issueID(Mobile) {
+		t.Fatal("database issue split across builds")
+	}
+	other.OS = "android"
+	if event.issueID(Mobile) == other.issueID(Mobile) {
+		t.Fatal("different platforms merged")
+	}
+	event.Frames = []Frame{{File: "internal/app/app.go", Line: 20, Column: 1}}
+	other.Frames = []Frame{{File: "internal/app/app.go", Line: 25, Column: 1}}
+	event.Code, other.Code = "PANIC", "PANIC"
+	if event.issueID(Platform) == other.issueID(Platform) {
+		t.Fatal("different panic sites merged")
+	}
+	event.Code, other.Code = "RUN_PERSIST_FAILED", "RUN_PERSIST_FAILED"
+	if event.issueID(Platform) != other.issueID(Platform) {
+		t.Fatal("persistence issue split by call site")
 	}
 }

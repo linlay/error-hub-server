@@ -106,7 +106,7 @@ func TestPasswordChangeFromLegacyAccount(t *testing.T) {
 
 func TestHubFullLifecycle(t *testing.T) {
 	dir := t.TempDir()
-	cfg := Config{Dir: dir, Secure: true}
+	cfg := Config{Dir: dir, Secure: true, AllowedHosts: []string{"hub.example"}}
 	hub, err := Open(cfg)
 	if err != nil {
 		t.Fatal(err)

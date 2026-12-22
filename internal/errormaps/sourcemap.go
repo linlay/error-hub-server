@@ -15,14 +15,27 @@ type sourceMap struct {
 	lengths                 array[int32]
 }
 
-func (m *sourceMap) decode(data []byte) bool {
+func (m *sourceMap) decode(data []byte, mobile bool) bool {
 	var version int
-	if !object(data, map[string]any{
+	fields := map[string]any{
 		"version": &version, "file": &m.file, "x_buildId": &m.buildID,
 		"sources": &m.sources, "names": &m.names, "mappings": &m.mappings,
-		"x_lineLengths": &m.lengths,
-	}) || version != 3 || m.mappings == "" || len(m.lengths) == 0 || len(m.sources) == 0 || m.names == nil {
+	}
+	var size int32
+	if mobile {
+		fields["x_bytecodeSize"] = &size
+		m.lengths = []int32{0}
+	} else {
+		fields["x_lineLengths"] = &m.lengths
+	}
+	if !object(data, fields) || version != 3 || m.mappings == "" || len(m.lengths) == 0 || len(m.sources) == 0 || m.names == nil {
 		return false
+	}
+	if mobile {
+		if size <= 0 {
+			return false
+		}
+		m.lengths[0] = size
 	}
 	for _, length := range m.lengths {
 		if length < 0 {
@@ -37,8 +50,11 @@ var (
 	vendor = regexp.MustCompile(`(?i)/([.]|node_modules|vendors?|third[-_]?party)/`)
 )
 
-func sourcePath(name string, web bool) string {
-	if web {
+func sourcePath(name string, product string) string {
+	if product == "mobile" && (name == "App.tsx" || name == "index.js") {
+		return name
+	}
+	if product == "webclient" {
 		var ok bool
 		name, ok = strings.CutPrefix(name, "webpack://agent-webclient/")
 		if !ok {
@@ -59,12 +75,12 @@ type position struct {
 
 // Source Map v3 stores Base64 VLQ deltas. Only the generated column resets
 // on a new line. A one-field segment explicitly ends any prior mapping.
-func (m *sourceMap) resolve(ctx context.Context, web bool, points []position, out []Location) {
+func (m *sourceMap) resolve(ctx context.Context, product string, points []position, out []Location) {
 	slices.SortFunc(points, func(a, b position) int {
 		return cmp.Or(cmp.Compare(a.line, b.line), cmp.Compare(a.column, b.column))
 	})
 	for i, s := range m.sources {
-		m.sources[i] = sourcePath(s, web)
+		m.sources[i] = sourcePath(s, product)
 	}
 	// Commit only after checking the entire stream, including its suffix.
 	matches := make([]Location, len(points))
@@ -95,7 +111,9 @@ func (m *sourceMap) resolve(ctx context.Context, web bool, points []position, ou
 					return
 				}
 				delta, ok := vlq(&segment)
-				if !ok || delta < 0 || (!first && delta == 0) {
+				// Hermes may emit several mappings for one offset. Like Metro,
+				// flush only positions strictly before it, retaining the last match.
+				if !ok || delta < 0 || (!first && delta == 0 && product != "mobile") {
 					return
 				}
 				first = false

@@ -52,7 +52,7 @@ func newErrorFixture(t *testing.T) *errorFixture {
 	}
 	t.Cleanup(h.Close)
 	id := random(16)
-	if err := h.addProject(Project{ID: id, Name: "Test", Environment: "dev", Kind: "client", Enabled: true}); err != nil {
+	if err := h.addProject(Project{ID: id, Name: "Test", Brand: "zenmind", Environment: "dev", Kind: "client", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.db.Exec("INSERT INTO sessions VALUES(?,?,?)", hash("admin"), "admin", time.Now().Unix()+3600); err != nil {
@@ -81,6 +81,7 @@ func (f *errorFixture) request(method, path, body, role string, options ...func(
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("X-Project-ID", f.project)
 	if req.URL.Path == collectPath {
+		req.Host = "127.0.0.1:8188"
 		req.Header.Set("X-Device-ID", f.sample.DeviceID)
 	}
 	req.Header.Set("User-Agent", "untrusted-test-marker")
@@ -149,7 +150,7 @@ func TestDesktopErrorsSampleAndFilters(t *testing.T) {
 	checkDesktopResponse(t, f.request("POST", collectPath, sampleReport, ""), 204)
 	f.send(t, f.sample)
 	r := f.sample
-	r.Brand = "cutej"
+	r.Code = "LOAD_FAILED"
 	f.send(t, r) // same event ID must not create a second issue
 	first := f.page(t, "")
 	if first.Total != 1 || first.Page != 1 || first.PageSize != 20 || len(first.Items) != 1 || first.Summary.Events != 1 {
@@ -165,7 +166,7 @@ func TestDesktopErrorsSampleAndFilters(t *testing.T) {
 	r.OccurredAt -= 24 * 60 * 60 * 1000
 	r.Severity = "fatal"
 	f.send(t, r)
-	r.Brand = "zenmind"
+	r.Code = f.sample.Code
 	r.EventID = fmt.Sprintf("%032x", 3)
 	r.DeviceID = strings.Repeat("b", 32)
 	r.Version, r.OS, r.Arch, r.BuildID = "0.5.82", "darwin", "arm64", "unknown"
@@ -180,7 +181,7 @@ func TestDesktopErrorsSampleAndFilters(t *testing.T) {
 		t.Fatal(all)
 	}
 	second := f.page(t, "?page=2&pageSize=1")
-	if second.Items[0].Brand != "cutej" || second.Summary != all.Summary || !reflect.DeepEqual(second.Trend, all.Trend) {
+	if second.Items[0].Code != "LOAD_FAILED" || second.Summary != all.Summary || !reflect.DeepEqual(second.Trend, all.Trend) {
 		t.Fatal(second)
 	}
 	for _, query := range []string{"?brand=zenmind&module=updates&os=darwin&severity=fatal&version=0.5.82&status=open", "?eventId=" + r.EventID} {
@@ -585,7 +586,7 @@ func TestDesktopErrorsDetailUsesListScopeBeforeLimit(t *testing.T) {
 	for _, q := range []string{"?status=resolved", "?brand=cutej", "?module=services", "?eventId=" + other.EventID, "?eventId=" + old.EventID + "&os=win32"} {
 		checkDesktopResponse(t, f.request("GET", path+q, "", "admin"), 404)
 	}
-	for _, q := range []string{"?page=1", "?pageSize=2", "?os=darwin&os=darwin", "?brand=invalid", "?q=x"} {
+	for _, q := range []string{"?page=1", "?pageSize=2", "?os=darwin&os=darwin", "?brand=INVALID", "?q=x"} {
 		checkDesktopResponse(t, f.request("GET", path+q, "", "admin"), 400)
 	}
 	checkDesktopResponse(t, f.request("PUT", path, `{"status":"resolved"}`, "admin"), 200)
@@ -611,4 +612,65 @@ func TestDesktopErrorsClockSkew(t *testing.T) {
 		}
 		f.now = f.now.Add(time.Second)
 	}
+}
+
+func TestNamedCollector(t *testing.T) {
+	f := newErrorFixture(t)
+	post := func(want int, change func(*http.Request)) {
+		t.Helper()
+		checkDesktopResponse(t, f.request("POST", collectPath, sampleReport, "", func(r *http.Request) {
+			r.Header.Del("X-Project-ID")
+			r.Header.Set("X-Project-Name", "Test")
+			r.Header.Set("X-Environment", "dev")
+			if change != nil {
+				change(r)
+			}
+		}), want)
+	}
+	post(204, nil)
+	post(204, nil)
+	body := strings.Replace(sampleReport, "{", `{"requireAuth":true,`, 1)
+	checkDesktopResponse(t, f.request("POST", collectPath, body, "", func(r *http.Request) {
+		r.Header.Del("X-Project-ID")
+		r.Header.Set("X-Project-Name", "Test")
+		r.Header.Set("X-Environment", "dev")
+	}), 400)
+	for _, key := range []string{"X-Project-Name", "X-Environment"} {
+		post(400, func(r *http.Request) { r.Header.Del(key) })
+		post(400, func(r *http.Request) { r.Header.Add(key, r.Header.Get(key)) })
+	}
+	for _, key := range []string{"X-Project-ID", "Authorization", "Cookie"} {
+		post(400, func(r *http.Request) { r.Header.Set(key, f.project) })
+	}
+	for _, ids := range [][]string{nil, {""}, {f.project, f.project}} {
+		post(400, func(r *http.Request) {
+			r.Header.Del("X-Project-Name")
+			r.Header.Del("X-Environment")
+			for _, id := range ids {
+				r.Header.Add("X-Project-ID", id)
+			}
+		})
+	}
+	post(404, func(r *http.Request) { r.Header.Set("X-Environment", "prod") })
+	for _, host := range []string{"localhost", "127.0.0.1", "[::1]", "[::1]:8188"} {
+		post(204, func(r *http.Request) { r.Host = host })
+	}
+	for _, host := range []string{"localhost.evil", "[localhost]:8188", "[127.0.0.1]:80", "::1", "localhost:65536"} {
+		post(403, func(r *http.Request) { r.Host = host; r.Header.Set("X-Forwarded-Host", "localhost") })
+	}
+	f.hub.cfg.AllowedHosts = []string{"hub.example:8443"}
+	post(403, nil)
+	post(403, func(r *http.Request) { r.Host = "hub.example" })
+	post(204, func(r *http.Request) { r.Host = "hub.example:8443" })
+	f.hub.cfg.AllowedHosts = nil
+	p := f.hub.projects[f.project]
+	p.Enabled = false
+	f.hub.projects[p.ID] = p
+	post(404, nil)
+	p.Enabled = true
+	p.Kind = "service"
+	f.hub.projects[p.ID] = p
+	post(404, nil)
+	f.hub.db.Close()
+	post(503, nil)
 }

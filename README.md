@@ -14,7 +14,7 @@ make build
 ```
 
 1. 打开 [本机管理台](http://127.0.0.1:8188/)，账号为 `admin`。首次启动会在 `data/initial-password.txt` 写入随机密码，权限为 0600。仅在本机查看，改密后请移除该文件。改密会注销该账号的全部会话。
-2. 创建项目，按名称和环境区分。例如为同一个服务分别创建 `staging` 与 `production` 两个项目。首次启动为空库，下面的预览来自自动测试。
+2. 创建项目，客户端按品牌、环境和名称区分。例如为同一个服务分别创建 `staging` 与 `production` 两个项目。首次启动为空库，下面的预览来自自动测试。
 3. 复制上报地址及 `X-Project-ID`。服务端项目还须保存仅展示一次的令牌。接入说明给出了可直接试发的请求。若遗失令牌，在项目设置里轮换并更新发送端。
 4. 上报后点击“查看异常”，在详情里查看样本、调用位置和状态变化。需要分发查看权限时，可为成员创建限定在单个项目的只读账号。
 
@@ -34,13 +34,14 @@ make build
 | `DATA_DIR` | `data` | 相对路径从进程工作目录解析，部署时建议使用绝对路径 |
 | `INITIAL_ADMIN_PASSWORD` | 空 | 仅在没有账号时生效。指定初始密码后跳过密码文件生成，重启不会重置密码。初始密码、新建账号和修改密码均要求至少 8 个字符，最多 72 字节 |
 | `COOKIE_SECURE` | `false` | 使用 HTTPS 访问管理台时设为 `true` |
+| `ERROR_HUB_ALLOWED_HOSTS` | 空 | 仅收集入口，逗号分隔完整 Host（含显式端口），不支持通配符。默认仅 localhost、127.0.0.1、[::1]。反向代理须透传原 Host，不能用转发头代替。 |
 | `TRUSTED_PROXIES` | 空 | 逗号分隔的最后一跳代理 CIDR，仅信任会覆盖 `X-Real-IP` 的代理。直接访问时留空 |
 | `ERROR_HUB_SSO_ISSUER` | 空 | 受信任的签发者，须与令牌中的 `iss` 完全一致 |
 | `ERROR_HUB_SSO_AUDIENCE` | 空 | 专供异常上报的受众，例如 `error-hub` |
 | `ERROR_HUB_SSO_PUBLIC_KEY` | 空 | RSA 公钥 PEM 文件路径，至少 2048 位。容器需只读挂载公钥 |
 | `ERROR_MAPS_DIR` | 空 | 桌面端源码映射私有目录的绝对路径，空值关闭。目录含项目 ID 层级，禁止符号链接 |
 
-三个 SSO 变量须一起配置。全部留空时，匿名和服务接收正常，客户端携带凭证会得到 401。Desktop 的投递目标、授权与换票要求见[客户端接入](plans/02-api.md#desktop-接入)。
+三个 SSO 变量须一起配置。全部留空时，匿名和服务接收正常，客户端携带凭证会得到 401。Desktop 的匿名投递方式与其他客户端的凭证要求见[客户端接入](plans/02-api.md#desktop-接入)。
 
 生产接入应使用 HTTPS，限制管理端访问范围。参见 [Nginx 示例](deploy/nginx.conf.example)。不要把密码、令牌、数据库、用户日志或映射归档放进版本库。备份时先停服务，再完整复制数据目录并限制访问。源码映射独立备份。
 
@@ -63,3 +64,13 @@ docker compose exec error-hub cat /data/initial-password.txt
 - `make test` 运行 Go 竞态测试和静态检查。`make check` 还会构建并运行真实浏览器回归。测试使用临时目录和独立端口。
 - macOS 优先使用已安装的 Chrome。也可以设置 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`，或在已安装依赖的 `error-hub-website` 中执行 `npx playwright install chromium`。
 - 分开调试时，在 `error-hub-server` 中执行 `go run ./cmd/error-hub` 启动 API。在另一个终端进入 `error-hub-website`，运行 `npm ci` 和 `npm run dev`。Vite 将请求转发至本机 8188。请使用独立的开发数据目录。
+
+### Desktop 匿名接入
+
+部署时设置 ERROR_HUB_ALLOWED_HOSTS，例如 errors.example.org，保留 Nginx 的 Host 透传。按品牌和环境分别创建启用的 client 项目 zenmind-desktop 和 agent-webclient。向同一入口发送 v1，使用 X-Project-Name、X-Environment 和随机 X-Device-ID，不携带 Cookie 或授权头。管理查询、原客户端及服务令牌协议继续使用 X-Project-ID。
+
+两种选择方式混用、重复或缺项返回 400。找不到、停用或项目类型不符返回 404，目录故障返回 503。接收和重复均返回 204，不自动创建或回退。客户端的 app.brand、环境与名称共同标识业务，停用时保留项目。数据库重建后客户端无法识别同名同环境的替换，禁止把该组合复用于其他业务。
+
+### 旧项目目录升级
+
+新库直接启动。旧库先停写，完整备份 DATA_DIR（含项目库和 SQLite 日志），在隔离目录恢复并校验完整性、事件数、问题状态和授权，再在隔离构建机上用现有 Node.js 22.22 或以上版本执行 `node deploy/migrate-brands.mjs /path/to/copy`。只传恢复副本的目录。脚本使用内置 SQLite，服务镜像不包含迁移工具。单品牌客户端保留原编号，服务项目保持空品牌。缺库、无品牌证据或多个品牌会回滚整次变更。先人工核实，混存项目按品牌拆分并核对数据和权限，禁止猜测默认品牌。核对通过后才能切换目录。回滚前保留切换后的数据，恢复原版本和完整备份。

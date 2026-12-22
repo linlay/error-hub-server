@@ -26,9 +26,9 @@ var (
 
 // Frame is a validated event's identity and a one-based JS position.
 type Frame struct {
-	Brand, Version, BuildID, Process string
-	File                             string
-	Line, Column                     int32
+	Brand, Version, BuildID, Process, OS string
+	File                                 string
+	Line, Column                         int32
 }
 
 // Location is safe to embed in the admin response. Its zero value means unresolved.
@@ -57,8 +57,14 @@ type build struct {
 
 func (f Frame) target() (build, string) {
 	if f.Line <= 0 || f.Column <= 0 || len(f.File) > 240 || strings.Contains(f.File, "..") ||
-		!version.MatchString(f.Version) || (f.Brand != "zenmind" && f.Brand != "cutej") {
+		!version.MatchString(f.Version) || f.Brand == "" {
 		return build{}, ""
+	}
+	if f.Process == "react-native" {
+		if !uuid.MatchString(f.BuildID) || f.Line != 1 || (f.OS != "ios" && f.OS != "android") || f.File != "mobile/"+f.OS+".hbc" {
+			return build{}, ""
+		}
+		return build{"mobile", f.BuildID, f.Brand, f.Version}, f.File
 	}
 	if f.Process == "webclient" {
 		if !uuid.MatchString(f.BuildID) || !webpack.MatchString(f.File) {
@@ -133,10 +139,10 @@ func (r *Resolver) Resolve(ctx context.Context, frames []Frame) []Location {
 			continue
 		}
 		var m sourceMap
-		if !m.decode(data) || m.file != k.file || m.buildID != k.id {
+		if !m.decode(data, k.product == "mobile") || m.file != k.file || m.buildID != k.id {
 			continue
 		}
-		m.resolve(ctx, k.product == "webclient", groups[k], out)
+		m.resolve(ctx, k.product, groups[k], out)
 	}
 	return out
 }

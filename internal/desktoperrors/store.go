@@ -21,12 +21,12 @@ const (
 var ErrNotFound = errors.New("desktop error not found")
 
 type Store struct {
-	db      *sql.DB
-	service bool
+	db     *sql.DB
+	source Source
 }
 
-func Open(ctx context.Context, path string) (*Store, error) { return OpenProject(ctx, path, false) }
-func OpenProject(ctx context.Context, path string, service bool) (*Store, error) {
+func Open(ctx context.Context, path string) (*Store, error) { return OpenProject(ctx, path, Client) }
+func OpenProject(ctx context.Context, path string, source Source) (*Store, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, errors.New("desktop error database path required")
@@ -36,7 +36,7 @@ func OpenProject(ctx context.Context, path string, service bool) (*Store, error)
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, service: service}
+	s := &Store{db: db, source: source}
 	if err := s.init(ctx); err != nil {
 		db.Close()
 		return nil, err
@@ -62,8 +62,8 @@ func (s *Store) expire(ctx context.Context, now time.Time) error {
 	return err
 }
 
-func (s *Store) Record(ctx context.Context, data []byte, instance string, account *Account, now time.Time) error {
-	r, err := decodeReport(data, instance, s.service, account, now)
+func (s *Store) Record(ctx context.Context, data *Envelope, instance string, account *Account, now time.Time) error {
+	r, err := decodeReport(data, instance, s.source, account, now)
 	if err != nil {
 		return err
 	}
@@ -79,7 +79,7 @@ func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
 		return err
 	}
 
-	id := r.issueID()
+	id := r.issueID(s.source)
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
