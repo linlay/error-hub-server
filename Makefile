@@ -23,7 +23,6 @@ smoke: build
 	cd $(WEB) && npm test
 
 check: test smoke
-	node --test deploy/migrate-brands.test.mjs
 
 run: build
 	./$(BIN)

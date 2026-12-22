@@ -1,2 +1,5 @@
-CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, name TEXT NOT NULL, environment TEXT NOT NULL, kind TEXT NOT NULL,
- enabled INTEGER NOT NULL, token_hash BLOB, brand TEXT NOT NULL, UNIQUE(brand,environment,name));
+CREATE TABLE IF NOT EXISTS projects(
+ id TEXT PRIMARY KEY CHECK(id IN ('desktop','webclient','platform','mobile')),
+ enabled INTEGER NOT NULL DEFAULT 1
+);
+INSERT OR IGNORE INTO projects(id) VALUES ('desktop'),('webclient'),('platform'),('mobile');

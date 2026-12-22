@@ -11,38 +11,19 @@ import (
 
 type sourceMap struct {
 	file, buildID, mappings string
-	sources, names          array[string]
-	lengths                 array[int32]
+	sources, names          stringArray
+	size                    int32
 }
 
-func (m *sourceMap) decode(data []byte, mobile bool) bool {
+func (m *sourceMap) decode(data []byte) bool {
 	var version int
 	fields := map[string]any{
 		"version": &version, "file": &m.file, "x_buildId": &m.buildID,
 		"sources": &m.sources, "names": &m.names, "mappings": &m.mappings,
+		"x_bytecodeSize": &m.size,
 	}
-	var size int32
-	if mobile {
-		fields["x_bytecodeSize"] = &size
-		m.lengths = []int32{0}
-	} else {
-		fields["x_lineLengths"] = &m.lengths
-	}
-	if !object(data, fields) || version != 3 || m.mappings == "" || len(m.lengths) == 0 || len(m.sources) == 0 || m.names == nil {
-		return false
-	}
-	if mobile {
-		if size <= 0 {
-			return false
-		}
-		m.lengths[0] = size
-	}
-	for _, length := range m.lengths {
-		if length < 0 {
-			return false
-		}
-	}
-	return true
+	return object(data, fields) && version == 3 && m.size > 0 && m.mappings != "" &&
+		len(m.sources) > 0 && m.names != nil
 }
 
 var (
@@ -50,17 +31,9 @@ var (
 	vendor = regexp.MustCompile(`(?i)/([.]|node_modules|vendors?|third[-_]?party)/`)
 )
 
-func sourcePath(name string, product string) string {
-	if product == "mobile" && (name == "App.tsx" || name == "index.js") {
+func sourcePath(name string) string {
+	if name == "App.tsx" || name == "index.js" {
 		return name
-	}
-	if product == "webclient" {
-		var ok bool
-		name, ok = strings.CutPrefix(name, "webpack://agent-webclient/")
-		if !ok {
-			return ""
-		}
-		name = strings.TrimPrefix(name, "./")
 	}
 	if len(name) > 320 || strings.Contains(name, "..") || !owned.MatchString(name) || vendor.MatchString(name) {
 		return ""
@@ -69,78 +42,59 @@ func sourcePath(name string, product string) string {
 }
 
 type position struct {
-	line, column int32
-	index        int
+	offset int32
+	index  int
 }
 
-// Source Map v3 stores Base64 VLQ deltas. Only the generated column resets
-// on a new line. A one-field segment explicitly ends any prior mapping.
-func (m *sourceMap) resolve(ctx context.Context, product string, points []position, out []Location) {
-	slices.SortFunc(points, func(a, b position) int {
-		return cmp.Or(cmp.Compare(a.line, b.line), cmp.Compare(a.column, b.column))
-	})
+// Hermes uses a single generated line. For duplicate offsets the last segment wins.
+func (m *sourceMap) resolve(ctx context.Context, points []position, out []Location) {
+	slices.SortFunc(points, func(a, b position) int { return cmp.Compare(a.offset, b.offset) })
 	for i, s := range m.sources {
-		m.sources[i] = sourcePath(s, product)
+		m.sources[i] = sourcePath(s)
 	}
 	// Commit only after checking the entire stream, including its suffix.
 	matches := make([]Location, len(points))
 	next := 0
 	var source, line, column, name int64
-	var row int32
+	var last Location
+	flush := func(until int64) {
+		for next < len(points) && int64(points[next].offset) < until {
+			matches[next] = last
+			next++
+		}
+	}
+	var generated int64
 	segments := 0
-	for encoded := range strings.SplitSeq(m.mappings, ";") {
-		if int(row) >= len(m.lengths) || ctx.Err() != nil {
+	for segment := range strings.SplitSeq(m.mappings, ",") {
+		segments++
+		if segments > 4_000_000 || (segments%4096 == 1 && ctx.Err() != nil) {
 			return
 		}
-		limit := m.lengths[row]
-		var last Location
-		flush := func(until int64) {
-			for next < len(points) && points[next].line == row && int64(points[next].column) < until {
-				if points[next].column < limit {
-					matches[next] = last
-				}
-				next++
-			}
+		delta, ok := vlq(&segment)
+		if !ok || delta < 0 {
+			return
 		}
-		var generated int64
-		if encoded != "" {
-			first := true
-			for segment := range strings.SplitSeq(encoded, ",") {
-				segments++
-				if segments > 4_000_000 || (segments%4096 == 0 && ctx.Err() != nil) {
-					return
-				}
-				delta, ok := vlq(&segment)
-				// Hermes may emit several mappings for one offset. Like Metro,
-				// flush only positions strictly before it, retaining the last match.
-				if !ok || delta < 0 || (!first && delta == 0 && product != "mobile") {
-					return
-				}
-				first = false
-				generated += delta
-				if generated > int64(limit) {
-					return
-				}
-				flush(generated)
-				last = Location{}
-				if segment == "" {
-					continue
-				}
-				if !advance(&segment, &source, int64(len(m.sources))) ||
-					!advance(&segment, &line, math.MaxInt32) || !advance(&segment, &column, math.MaxInt32) {
-					return
-				}
-				if segment != "" && (!advance(&segment, &name, int64(len(m.names))) || segment != "") {
-					return
-				}
-				if file := m.sources[source]; file != "" {
-					last = Location{file, int32(line + 1), int32(column + 1)}
-				}
-			}
+		generated += delta
+		if generated > int64(m.size) {
+			return
 		}
-		flush(math.MaxInt32)
-		row++
+		flush(generated)
+		last = Location{}
+		if segment == "" {
+			continue
+		}
+		if !advance(&segment, &source, int64(len(m.sources))) ||
+			!advance(&segment, &line, math.MaxInt32) || !advance(&segment, &column, math.MaxInt32) {
+			return
+		}
+		if segment != "" && (!advance(&segment, &name, int64(len(m.names))) || segment != "") {
+			return
+		}
+		if file := m.sources[source]; file != "" {
+			last = Location{file, int32(line + 1), int32(column + 1)}
+		}
 	}
+	flush(int64(m.size))
 	for i, p := range points {
 		out[p.index] = matches[i]
 	}

@@ -7,33 +7,14 @@ import (
 )
 
 // Source is selected from the catalog, never from untrusted event fields.
-type Source uint8
+type Source string
 
 const (
-	Client Source = iota
-	Service
-	Platform
-	Mobile
-	Desktop
-	WebClient
+	Desktop   Source = "desktop"
+	WebClient Source = "webclient"
+	Platform  Source = "platform"
+	Mobile    Source = "mobile"
 )
-
-func ProjectSource(kind, name string) Source {
-	if kind == "service" {
-		return Service
-	}
-	switch name {
-	case "zenmind-desktop":
-		return Desktop
-	case "agent-webclient":
-		return WebClient
-	case "agent-platform":
-		return Platform
-	case "zenmind-react-app":
-		return Mobile
-	}
-	return Client
-}
 
 func (s Source) DesktopSource() bool {
 	return s == Desktop || s == WebClient || s == Platform

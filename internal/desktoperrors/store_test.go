@@ -25,7 +25,7 @@ func testStore(t *testing.T, path string) *Store {
 
 func reportAt(t *testing.T, when time.Time, n int) *Envelope {
 	t.Helper()
-	return ParseEnvelope([]byte(fmt.Sprintf(`{"eventId":"%032x","occurredAt":%d,"app":{"brand":"cutej","version":"0.5.83","buildId":"unknown"},"runtime":{"host":"desktop","os":"darwin","arch":"arm64","process":"service"},"error":{"module":"agent-platform","action":"health-check","severity":"error","code":"SERVICE_UNAVAILABLE","type":"Error","frames":[]},"breadcrumbs":[]}`, n, when.UnixMilli())))
+	return ParseEnvelope([]byte(fmt.Sprintf(`{"eventId":"%032x","occurredAt":%d,"app":{"version":"0.5.83","buildId":"unknown"},"runtime":{"host":"desktop","os":"darwin","arch":"arm64","process":"service"},"error":{"module":"agent-platform","action":"health-check","severity":"error","code":"SERVICE_UNAVAILABLE","type":"Error","frames":[]},"breadcrumbs":[]}`, n, when.UnixMilli())))
 }
 func checkCounts(t *testing.T, store *Store, wantEvents, wantIssues int) {
 	t.Helper()
@@ -119,9 +119,9 @@ func TestDesktopErrorsCapacity(t *testing.T) {
 	s := testStore(t, filepath.Join(t.TempDir(), "monitor.sqlite"))
 	now := time.Now()
 	// Seed exactly the capacity, including one issue with a single old event.
-	if _, err := s.db.Exec(`INSERT INTO desktop_error_issue (id,brand,module,action,code,error_type)
-		VALUES ('first','cutej','shell','render','RENDER_FAILED','Error'),
-		       ('later','cutej','shell','render','RENDER_FAILED','TypeError')`); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO desktop_error_issue (id,module,action,code,error_type)
+		VALUES ('first','shell','render','RENDER_FAILED','Error'),
+		       ('later','shell','render','RENDER_FAILED','TypeError')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.db.Exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < ?)
@@ -203,20 +203,16 @@ func TestHistoryAfterExpiryAndGapDays(t *testing.T) {
 }
 
 func TestSharedContracts(t *testing.T) {
-	for _, kind := range []string{"client", "service"} {
-		t.Run(kind, func(t *testing.T) {
-			wire, err := os.ReadFile(filepath.Join("..", "..", "contracts", "v1", kind+".json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			r, err := decodeReport(ParseEnvelope(wire), "11111111111111111111111111111111", ProjectSource(kind, "zenmind-desktop"), time.UnixMilli(1797060720000))
-			if kind == "client" && (r.Account == nil || r.Account.Subject != "zenmind-user:6") {
-				t.Fatal("missing account")
-			}
-			if err != nil || r.Host == "" || r.OS == "" || len(r.Frames) != 1 {
-				t.Fatal(r, err)
-			}
-		})
+	wire, err := os.ReadFile(filepath.Join("..", "..", "contracts", "v1", "client.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := decodeReport(ParseEnvelope(wire), "11111111111111111111111111111111", Desktop, time.UnixMilli(1797060720000))
+	if r.Account == nil || r.Account.UserID != "zenmind-user:6" {
+		t.Fatal("missing account")
+	}
+	if err != nil || r.Host == "" || r.OS == "" || len(r.Frames) != 1 {
+		t.Fatal(r, err)
 	}
 }
 

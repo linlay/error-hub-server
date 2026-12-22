@@ -1,50 +1,20 @@
-# 从打包位置定位到源码
+# 移动端 Hermes 源码定位
 
-`errormaps` 只为已通过管理员鉴权的异常详情生成源码坐标。解析器只读私有目录，不发送事件，不读取源文件，不连接网络，不写数据库。
+仅 `mobile` 项目的已授权详情查询使用 `errormaps`。服务端在数据库读事务结束后，按事件版本、构建编号、操作系统和字节码位置解析整页帧。原始帧固定为第 1 行，列号等于字节码偏移加 1。成功时仅在响应中附加 `sourceFile`、`sourceLine` 和 `sourceColumn`，行列从 1 开始。缺失、损坏、越界、超出预算或无法确认源码归属时保留原始帧。
 
-## 详情接口
+## 私有归档
 
-每个客户端项目复用一个 `errormaps.New(root)`。服务端设置 `ERROR_MAPS_DIR` 为绝对路径，项目私有根目录为 `<ERROR_MAPS_DIR>/<项目 ID>/`。留空即关闭。目录和所有父目录都不能经过符号链接，服务账号只需要读权限。目录应在工作区、网站静态目录、下载目录和安装包之外。
-
-从数据库取完详情、释放读事务后，按事件和帧的原顺序组装整页 `[]errormaps.Frame`，调用一次 `locations := resolver.Resolve(ctx, frames)`。每帧使用该事件自己的 `Brand`、`Version`、`BuildID`、`Process` 和打包帧的 `File`、`Line`、`Column`。WebClient 和 Desktop 各用自己的项目和构建编号。禁止在接收、入库、列表、统计和状态更新时调用。
-
-返回结果按输入顺序排列。保留原打包帧，在**详情响应专用**的帧结构中匿名嵌入 `errormaps.Location`。成功时仅增加 `sourceFile`、`sourceLine`、`sourceColumn`，例如 `src/main/index.ts` 第 3 行第 9 列。行列从 1 开始，列按 JavaScript 的 UTF-16 代码单元计算。取同一行当前区间的起始源码坐标，不按字符数推算偏移。遇到明确无映射的区间就停止沿用之前的坐标。
-
-`location.OK() == false` 表示未定位。空结果序列化为 `{}`，页面显示原位置和“未还原”。遇到未知编号、错版、校验失败、第三方代码、非法路径、文件缺失、非普通文件、损坏映射、越界或预算不足时均如此处理。超过 400 帧会返回 nil，调用方若发现长度不符，直接返回原详情。
-
-## 私有目录
+`ERROR_MAPS_DIR` 留空时关闭定位。启用时指定部署独享的绝对路径，服务账号只需读权限。所有路径组件都禁止符号链接，归档不能放在网站、安装包或下载目录内。每个编号只发布同次可信构建的完整归档，禁止覆盖。
 
 ```text
-<root>/
-  mobile/<buildId>/
-    manifest.json
-    mobile/android.hbc.map  # iOS 构建只含 mobile/ios.hbc.map
-  desktop/<buildId>/
-    manifest.json
-    dist-electron/main/index.js.map
-    dist-electron/preload/index.js.map
-    dist-renderer/assets/index-1234abcd.js.map
-  webclient/<buildId>/
-    build.json
-    manifest.json
-    js/main.1234abcd.js.map
-    js/10056.0be8ee7d.chunk.js.map
+<root>/mobile/<version>/<buildId>/
+  manifest.json
+  mobile/android.hbc.map  # iOS 构建使用 mobile/ios.hbc.map
 ```
 
-- Desktop 使用私有构建归档。文件名用正斜杠，必须包含 `dist-electron/` 或 `dist-renderer/` 前缀。校验事件品牌、版本、构建编号和清单内的提交、脚本摘要，按清单精确匹配文件。缺少 `mapSha256` 的第三方脚本不定位。
-- 内嵌前端只使用 `process=webclient` 的独立 `buildId` 和 `js/` 文件。版本与提交使用同次编译的 `build.json`，不借用 Desktop 的版本，也不回退到 Desktop 映射。仅接受 `webpack://agent-webclient/./src/...` 或省略 `./` 的同项目源码名。
-- 两端均校验清单的 `scriptsSha256`、映射原始字节的 `mapSha256`、映射内部 `file`、`x_buildId` 和 `x_lineLengths`。清单摘要绑定构建编号、提交、品牌、版本和排序后的脚本名与 SHA-256。脚本字节在构建端校验，服务端不需要 JS 副本。摘要不能证明匿名上报者身份，也不能识别整套私有文件被人重新生成。因此只接收可信构建归档，按编号只读保存。
-- 每次详情最多处理 32 个不同的构建与文件组合，总读取上限 64 MiB，每个清单或构建信息上限 1 MiB，单个映射上限 24 MiB、400 万个区间。每个文件只扫描一次，只保存请求中需要的坐标。单解析器最多并发处理两页，忙时直接返回未定位。请求取消后停止后续解析。使用 Linux 或 macOS 本地文件系统，避免慢速网络挂载。
-
-## 归档发布
-
-从同一次正式构建取最终文件名和脚本摘要。只发布完整、不可覆盖的编号目录，先在私有暂存目录校验，再原子移入对应产品目录。保留受支持的全部构建，最后一次可能采集后至少再覆盖客户端 24 小时队列及服务端 30 天留存期。独立 WebClient 升级时保留旧编号。即使桌面编号为 `unknown`，WebClient 仍按自身编号定位。
-
-清单 `manifest.json` 包含 `schemaVersion: 1`、`buildId`、`brand`、`version`、`commit`、`scriptsSha256` 和 `files`。每项含 `file`、`sha256` 和可选的 `mapSha256`。脚本摘要是 `JSON.stringify([buildId, commit, brand, version, files.map(f => [f.file, f.sha256]).sort()])` 的 UTF-8 字节的 SHA-256，所有摘要以小写十六进制表示。WebClient 的品牌固定为 `webclient`，另需 `buildSha256` 绑定 `build.json` 的原始字节。该文件含 `id`、`version`、`commit` 和 RFC 3339 时间 `builtAt`。
-
-移动端用独立构建编号，帧还需传 OS。最终 Hermes 组合映射用 x_bytecodeSize 替代 x_lineLengths，以字节码文件大小为上限。只允许单行映射，同一偏移取最后一条记录。仅还原 index.js、App.tsx 和 src 下的自有 JS/TS 文件。
-
-Desktop 和 WebClient 映射使用 Source Map v3，仅含 `version`、`file`、`sources`、`names`、`mappings`、`x_buildId` 与 `x_lineLengths`。每行长度按最终 JS 的 UTF-16 代码单元计算，不含换行符。禁止原始源码和本机路径。示例和损坏归档用例见 [resolver_test.go](resolver_test.go)。
+- 清单使用 `schemaVersion: 1`，包含 `buildId`、`brand`、`version`、`commit`、`scriptsSha256` 和单项 `files`。该项包含 `file`、字节码摘要 `sha256` 和映射摘要 `mapSha256`。清单摘要取 `JSON.stringify([buildId, commit, brand, version, [[file, sha256]]])` 的 UTF-8 字节。摘要均为小写十六进制 SHA-256。品牌仅用于归档校验。
+- 最终 Hermes 组合映射使用 Source Map v3，包含 `version`、`file`、`sources`、`names`、`mappings`、`x_buildId` 和字节码大小 `x_bytecodeSize`。只接受单行映射。同一偏移取最后一条记录，显式结束的区间不再沿用前一位置。只返回 `index.js`、`App.tsx` 和 `src/` 下的自有 JS/TS 文件。
+- 每页最多 400 帧、32 个构建与文件组合，读取总量最多 64 MiB。单份清单最多 1 MiB，映射最多 24 MiB、400 万个区间。每个解析器最多并发处理两页，超限时直接返回原位置。
 
 ## 包测试
 

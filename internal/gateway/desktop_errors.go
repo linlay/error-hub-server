@@ -67,7 +67,7 @@ func desktopErrorsFailure(w http.ResponseWriter, err error) {
 
 func desktopBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || media != "application/json" || r.Header.Get("Content-Encoding") != "" {
+	if len(r.Header.Values("Content-Type")) != 1 || err != nil || media != "application/json" || r.Header.Get("Content-Encoding") != "" {
 		writeError(w, 415, "An uncompressed JSON object is required.")
 		return nil, false
 	}
@@ -84,7 +84,7 @@ func desktopBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, b
 	return data, true
 }
 
-func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, client, admin bool) {
+func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, admin bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodPut {
 		if err := http.NewCrossOriginProtection().Check(r); err != nil {
@@ -106,7 +106,7 @@ func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, cli
 	}
 	id := chi.URLParam(r, "id")
 	accounts := chi.RouteContext(r.Context()).RoutePattern() == "/admin/issues/{id}/accounts"
-	if (accounts || q.Has("accountRef")) && (!admin || !client) {
+	if (accounts || q.Has("accountRef")) && !admin {
 		writeError(w, 403, "Account access denied")
 		return
 	}
@@ -126,9 +126,8 @@ func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, cli
 		response, err = s.desktopErrors.List(r.Context(), q, s.reportNow())
 	default:
 		var detail *desktoperrors.Detail
-		detail, err = s.desktopErrors.Detail(r.Context(), id, q, s.reportNow(), admin && client)
+		detail, err = s.desktopErrors.Detail(r.Context(), id, q, s.reportNow(), admin)
 		if err == nil {
-
 			response = s.adminErrorDetail(r.Context(), detail)
 		}
 	}
@@ -151,7 +150,7 @@ type adminErrorEvent struct {
 }
 
 func (s *Gateway) adminErrorDetail(ctx context.Context, detail *desktoperrors.Detail) any {
-	if s.resolveErrorFrames == nil {
+	if s.mobileMaps == nil {
 		return detail
 	}
 	// Resolve the whole page once, after the read transaction has closed.
@@ -159,7 +158,7 @@ func (s *Gateway) adminErrorDetail(ctx context.Context, detail *desktoperrors.De
 	for _, event := range detail.Events {
 		for _, frame := range event.Frames {
 			frames = append(frames, errormaps.Frame{
-				Brand: event.Brand, Version: event.Version, BuildID: event.BuildID,
+				Version: event.Version, BuildID: event.BuildID,
 				Process: event.Process, OS: event.OS,
 				File: frame.File, Line: frame.Line, Column: frame.Column,
 			})
@@ -168,7 +167,7 @@ func (s *Gateway) adminErrorDetail(ctx context.Context, detail *desktoperrors.De
 	if len(frames) == 0 {
 		return detail
 	}
-	locations := s.resolveErrorFrames(ctx, frames)
+	locations := s.mobileMaps.Resolve(ctx, frames)
 	if len(locations) != len(frames) {
 		return detail
 	}

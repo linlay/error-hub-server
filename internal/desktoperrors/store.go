@@ -25,7 +25,7 @@ type Store struct {
 	source Source
 }
 
-func Open(ctx context.Context, path string) (*Store, error) { return OpenProject(ctx, path, Client) }
+func Open(ctx context.Context, path string) (*Store, error) { return OpenProject(ctx, path, Desktop) }
 func OpenProject(ctx context.Context, path string, source Source) (*Store, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -90,9 +90,9 @@ func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
 		return err
 	}
 	created, err := tx.ExecContext(ctx, `
-		INSERT INTO desktop_error_issue(id, brand, module, action, code, error_type)
-		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
-		id, r.Brand, r.Module, r.Action, r.Code, r.ErrorType)
+		INSERT INTO desktop_error_issue(id, module, action, code, error_type)
+		VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+		id, r.Module, r.Action, r.Code, r.ErrorType)
 	if err != nil {
 		return err
 	}
@@ -102,21 +102,29 @@ func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
 		}
 	}
 	var ref *string
+	var username string
 	if account != nil {
+		username = account.Username
 		var key string
-		err = tx.QueryRowContext(ctx, `INSERT INTO report_account(ref,subject) VALUES(lower(hex(randomblob(16))),?)
- ON CONFLICT(subject) DO UPDATE SET subject=excluded.subject RETURNING ref`, account.Subject).Scan(&key)
+		var namedAt int64
+		if username != "" {
+			namedAt = r.OccurredAt
+		}
+		err = tx.QueryRowContext(ctx, `INSERT INTO report_account(ref,user_id,username,named_at)
+ VALUES(lower(hex(randomblob(16))),?,?,?)
+ ON CONFLICT(user_id) DO UPDATE SET
+ username=CASE WHEN excluded.named_at>=named_at THEN excluded.username ELSE username END,
+ named_at=max(named_at,excluded.named_at) RETURNING ref`, account.UserID, username, namedAt).Scan(&key)
 		if err != nil {
 			return err
 		}
 		ref = &key
-		r.DeviceID = key + ":" + r.DeviceID
 	}
 	device := sha256.Sum256([]byte(r.DeviceID))
 	result, err := tx.ExecContext(ctx, `
- INSERT INTO desktop_error_event(event_id, issue_id, device_hash, occurred_at, version, os, severity, detail, account_ref)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING`,
-		r.EventID, id, device[:], r.OccurredAt, r.Version, r.OS, r.Severity, string(detail), ref)
+ INSERT INTO desktop_error_event(event_id, issue_id, device_hash, occurred_at, version, os, severity, detail, account_ref, username)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING`,
+		r.EventID, id, device[:], r.OccurredAt, r.Version, r.OS, r.Severity, string(detail), ref, username)
 	if err != nil {
 		return err
 	}

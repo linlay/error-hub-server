@@ -2,8 +2,8 @@
   "eventId": "00000000000000000000000000000001",
   "occurredAt": 1797060720000,
   "userId": "zenmind-user:6",
+  "username": "Example",
   "app": {
-    "brand": "zenmind",
     "version": "0.5.89",
     "buildId": "11111111-2222-4333-8444-555555555555"
   },
