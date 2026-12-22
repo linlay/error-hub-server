@@ -33,22 +33,18 @@ type Config struct {
 	UI                            fs.FS
 }
 type Gateway struct {
-	desktopErrors      *desktoperrors.Store
-	reportLimit        reportLimiter
-	reportNow          func() time.Time
-	proxies            []string
-	resolveErrorFrames func(context.Context, []errormaps.Frame) []errormaps.Location
+	desktopErrors *desktoperrors.Store
+	reportLimit   reportLimiter
+	reportNow     func() time.Time
+	proxies       []string
+	mobileMaps    *errormaps.Resolver
 }
 
 type Project struct {
-	Brand       string `json:"brand"`
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Environment string `json:"environment"`
-	Kind        string `json:"kind"`
-	Enabled     bool   `json:"enabled"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
 
-	digest  []byte
 	gateway *Gateway
 }
 type Hub struct {
@@ -100,14 +96,14 @@ func (h *Hub) init(password string) error {
 	if err = h.bootstrap(password); err != nil {
 		return err
 	}
-	rows, err := h.db.Query("SELECT id,name,environment,kind,enabled,token_hash,brand FROM projects")
+	rows, err := h.db.Query("SELECT id,enabled FROM projects")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var p Project
-		if err = rows.Scan(&p.ID, &p.Name, &p.Environment, &p.Kind, &p.Enabled, &p.digest, &p.Brand); err != nil {
+		if err = rows.Scan(&p.ID, &p.Enabled); err != nil {
 			return err
 		}
 		if err = h.attach(&p); err != nil {
@@ -118,19 +114,18 @@ func (h *Hub) init(password string) error {
 	return rows.Err()
 }
 func (h *Hub) attach(p *Project) error {
-	if !validProjectBrand(p.Kind, p.Brand) {
-		return errors.New("invalid project kind")
-	}
-	if id, err := hex.DecodeString(p.ID); err != nil || len(id) != 16 {
+	p.Name = p.ID
+	source := desktoperrors.Source(p.ID)
+	if !source.DesktopSource() && source != desktoperrors.Mobile {
 		return errors.New("invalid project id")
 	}
-	s, err := desktoperrors.OpenProject(context.Background(), filepath.Join(h.cfg.Dir, p.ID+".sqlite"), desktoperrors.ProjectSource(p.Kind, p.Name))
+	s, err := desktoperrors.OpenProject(context.Background(), filepath.Join(h.cfg.Dir, p.ID+".sqlite"), source)
 	if err != nil {
 		return err
 	}
 	g := &Gateway{desktopErrors: s, proxies: h.cfg.Proxies, reportNow: time.Now}
-	if p.Kind == "client" && h.cfg.MapsDir != "" {
-		g.resolveErrorFrames = errormaps.New(filepath.Join(h.cfg.MapsDir, p.ID)).Resolve
+	if source == desktoperrors.Mobile && h.cfg.MapsDir != "" {
+		g.mobileMaps = errormaps.New(h.cfg.MapsDir)
 	}
 	p.gateway = g
 	return nil
@@ -212,7 +207,6 @@ func (h *Hub) Handler() http.Handler {
 		r.Post("/admin/auth/logout", h.logout)
 		r.Put("/admin/auth/password", h.password)
 		r.Get("/admin/projects", h.listProjects)
-		r.Post("/admin/projects", h.createProject)
 		r.Put("/admin/projects/{project}", h.updateProject)
 		r.Get("/admin/users", h.accounts)
 		r.Post("/admin/users", h.accounts)
@@ -255,10 +249,6 @@ func (h *Hub) issues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
-		if p.Kind != "client" {
-			writeError(w, 403, "Account access denied")
-			return
-		}
 		var in struct {
 			Search string `json:"search"`
 		}
@@ -288,5 +278,5 @@ func (h *Hub) issues(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, v)
 		return
 	}
-	g.adminDesktopErrors(w, r, p.Kind == "client", u.Project == "")
+	g.adminDesktopErrors(w, r, u.Project == "")
 }

@@ -14,10 +14,9 @@ import (
 )
 
 const (
-	desktopID = "11111111-2222-4333-8444-555555555555"
-	webID     = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-	mainFile  = "dist-electron/main/index.js"
-	webFile   = "js/main.1234abcd.js"
+	mobileID = "11111111-2222-4333-8444-555555555555"
+	otherID  = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	bytecode = "mobile/ios.hbc"
 )
 
 type fields = map[string]any
@@ -37,37 +36,27 @@ func encode(t *testing.T, v any) []byte {
 }
 
 type fixture struct {
-	root, dir, path               string
-	frame                         Frame
-	source, manifest, entry, info fields
+	root, dir, path         string
+	frame                   Frame
+	source, manifest, entry fields
 }
 
-func sample(t *testing.T, file string) fixture {
+func sample(t *testing.T) fixture {
 	t.Helper()
 	// macOS may expose the temporary directory through /var -> /private/var.
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	must(t, err)
-	f := fixture{root: root, frame: Frame{Brand: "third", Version: "1.2.3", BuildID: desktopID, Process: "main", File: file, Line: 1, Column: 2}}
-	product, id, brand, ver, src := "desktop", desktopID, f.frame.Brand, "1.2.3", "src/app/sample.ts"
+	const file, id, brand, ver, src = bytecode, mobileID, "zenmind", "1.2.3", "src/app/sample.ts"
+	f := fixture{root: root, frame: Frame{Version: ver, BuildID: id, Process: "react-native", OS: "ios", File: file, Line: 1, Column: 2}}
 	commit := strings.Repeat("a", 40)
-	if strings.HasPrefix(file, "mobile/") {
-		product = "mobile"
-		f.frame.Process = "react-native"
-		f.frame.OS = "ios"
-	}
-	if strings.HasPrefix(file, "js/") {
-		product, id, brand, ver, src = "webclient", webID, "webclient", "v3.4.5", "webpack://agent-webclient/./"+src
-		f.frame.Process, f.frame.BuildID, f.frame.Version = "webclient", webID, "3.4.5"
-		f.info = fields{"id": id, "commit": commit, "version": ver, "builtAt": "2026-12-12T00:00:00.000Z"}
-	}
-	f.dir = filepath.Join(root, product, id)
+	f.dir = filepath.Join(root, "mobile", ver, id)
 	f.path = filepath.Join(f.dir, file+".map")
 	must(t, os.MkdirAll(filepath.Dir(f.path), 0700))
 	// Generated columns 2..4 map to 3:9, 5..6 unmapped, 7..8 vendor,
-	// 9..10 map to 1:8. The next line is empty; line 3 starts at 2:1.
+	// 9..10 map to 1:8.
 	f.source = fields{"version": 3, "file": file, "sources": []string{src, ""}, "names": []string{"internalName"},
-		"mappings": "CAEQA,G,ECAA,EDFD;;AACP", "x_buildId": id, "x_lineLengths": []int{10, 4, 3}}
-	sha := digest([]byte("0123456789\n1234\nabc"))
+		"mappings": "CAEQA,G,ECAA,EDFD", "x_buildId": id, "x_bytecodeSize": 10}
+	sha := digest(make([]byte, 10))
 	f.entry = fields{"file": file, "sha256": sha}
 	scripts := [][2]string{{file, sha}}
 	f.manifest = fields{"schemaVersion": 1, "buildId": id, "brand": brand, "version": ver, "commit": commit,
@@ -80,11 +69,6 @@ func (f fixture) save(t *testing.T, raw []byte) {
 	t.Helper()
 	must(t, os.WriteFile(f.path, raw, 0600))
 	f.entry["mapSha256"] = digest(raw)
-	if f.info != nil {
-		data := encode(t, f.info)
-		must(t, os.WriteFile(filepath.Join(f.dir, "build.json"), data, 0600))
-		f.manifest["buildSha256"] = digest(data)
-	}
 	f.saveManifest(t)
 }
 
@@ -101,32 +85,16 @@ func (f fixture) check(t *testing.T, want Location) {
 	}
 }
 
-func TestProducts(t *testing.T) {
-	for _, file := range []string{mainFile, "dist-electron/preload/index.js", "dist-electron/preload/webapp-auth.js",
-		"dist-electron/main/workers/new.cjs", "dist-electron/preload/work-panel-floating-chat.js", "dist-electron/main/attachment-worker.js", "dist-electron/main/local-document-pdf/viewer.mjs",
-		"dist-renderer/assets/index-2W_2ac-T.js", webFile, "js/123.8650ffab.chunk.js"} {
-		t.Run(file, func(t *testing.T) {
-			f := sample(t, file)
-			want := Location{"src/app/sample.ts", 3, 9}
-			f.check(t, want)
-			if !strings.HasPrefix(file, "js/") {
-				f.frame.File = strings.TrimPrefix(strings.TrimPrefix(file, "dist-electron/"), "dist-renderer/")
-				f.check(t, Location{})
-			}
-		})
-	}
-}
-
 func TestColumnAndLineBoundaries(t *testing.T) {
-	f := sample(t, mainFile)
-	first, last, third := Location{"src/app/sample.ts", 3, 9}, Location{"src/app/sample.ts", 1, 8}, Location{"src/app/sample.ts", 2, 1}
+	f := sample(t)
+	first, last := Location{"src/app/sample.ts", 3, 9}, Location{"src/app/sample.ts", 1, 8}
 	cases := []struct {
 		line, col int32
 		want      Location
 	}{
-		{3, 3, third}, {1, 10, last}, {1, 1, Location{}}, {1, 2, first}, {1, 3, first}, {1, 4, first}, {1, 5, Location{}},
+		{3, 3, Location{}}, {1, 10, last}, {1, 1, Location{}}, {1, 2, first}, {1, 3, first}, {1, 4, first}, {1, 5, Location{}},
 		{1, 6, Location{}}, {1, 7, Location{}}, {1, 8, Location{}}, {1, 9, last}, {1, 11, Location{}}, {2, 1, Location{}},
-		{3, 1, third}, {4, 1, Location{}}, {0, 1, Location{}}, {1, 0, Location{}}, {1, -1, Location{}}, {1, 2, first},
+		{3, 1, Location{}}, {4, 1, Location{}}, {0, 1, Location{}}, {1, 0, Location{}}, {1, -1, Location{}}, {1, 2, first},
 		{1, 2147483647, Location{}}, {2147483647, 1, Location{}},
 	}
 	var frames []Frame
@@ -147,58 +115,41 @@ func TestColumnAndLineBoundaries(t *testing.T) {
 }
 
 func TestUntrustedFrame(t *testing.T) {
-	f := sample(t, mainFile)
+	f := sample(t)
 	frame := f.frame
-	for _, file := range []string{"../main/index.js", "main/../main/index.js", "main//index.js", "/main/index.js",
-		"main/./index.js", `main\index.js`, "file:///main/index.js", "main/index.js?secret", "main/index.js#x",
-		"main/%2e%2e/index.js", "main/not-found.js", "assets/index-12345678.js", "src/app/sample.ts", ""} {
+	for _, file := range []string{"../ios.hbc", "/mobile/ios.hbc", "mobile/../ios.hbc", "mobile//ios.hbc",
+		"mobile/./ios.hbc", "mobile/ios.hbc?secret", "mobile/ios.hbc#x", "mobile/android.hbc", ""} {
 		f.frame.File = file
 		f.check(t, Location{})
 	}
-	for _, id := range []string{"unknown", "", webID, "../" + desktopID, desktopID + "/."} {
+	for _, id := range []string{"unknown", "", otherID, "../" + mobileID, mobileID + "/."} {
 		f.frame = frame
 		f.frame.BuildID = id
 		f.check(t, Location{})
 	}
 	f.frame = frame
-	f.frame.Brand = "cutej"
-	f.check(t, Location{})
-	f.frame = frame
 	f.frame.Version = "1.2.4"
 	f.check(t, Location{})
 	f.frame = frame
-	f.frame.BuildID = webID
+	f.frame.Process = "service"
 	f.check(t, Location{})
-	f.frame.Process = "webclient"
-	f.check(t, Location{})
-	w := sample(t, webFile)
-	w.frame.Version = "1.2.3"
-	w.check(t, Location{})
-	w.frame.Version = "3.4.5"
-	for _, id := range []string{"", desktopID, "unknown", "../" + webID} {
-		w.frame.BuildID = id
-		w.check(t, Location{})
-	}
-	w.frame.BuildID = webID
-	w.frame.Process = "renderer"
-	w.check(t, Location{})
 }
 
 func TestInvalidManifest(t *testing.T) {
 	for name, change := range map[string]func(fixture){
 		"schema":     func(f fixture) { f.manifest["schemaVersion"] = 2 },
-		"build":      func(f fixture) { f.manifest["buildId"] = webID },
+		"build":      func(f fixture) { f.manifest["buildId"] = otherID },
 		"revision":   func(f fixture) { f.manifest["commit"] = strings.Repeat("c", 40) },
 		"scripts":    func(f fixture) { f.manifest["scriptsSha256"] = strings.Repeat("d", 64) },
 		"scriptHash": func(f fixture) { f.entry["sha256"] = strings.Repeat("e", 64) },
 		"mapHash":    func(f fixture) { f.entry["mapSha256"] = strings.Repeat("f", 64) },
 		"noMap":      func(f fixture) { delete(f.entry, "mapSha256") },
 		"duplicate":  func(f fixture) { f.manifest["files"] = []fields{f.entry, f.entry} },
-		"traversal":  func(f fixture) { f.entry["file"] = "../" + mainFile },
-		"case":       func(f fixture) { f.manifest["BUILDID"] = desktopID },
+		"traversal":  func(f fixture) { f.entry["file"] = "../" + bytecode },
+		"case":       func(f fixture) { f.manifest["BUILDID"] = mobileID },
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := sample(t, mainFile)
+			f := sample(t)
 			change(f)
 			f.saveManifest(t)
 			f.check(t, Location{})
@@ -206,44 +157,29 @@ func TestInvalidManifest(t *testing.T) {
 	}
 }
 
-func TestWebclientBuild(t *testing.T) {
-	for field, wrong := range (fields{"id": desktopID, "version": "v3.0.0", "builtAt": "invalid", "commit": strings.Repeat("f", 40)}) {
-		t.Run(field, func(t *testing.T) {
-			f := sample(t, webFile)
-			f.info[field] = wrong
-			f.save(t, encode(t, f.source))
-			f.check(t, Location{})
-		})
-	}
-	f := sample(t, webFile)
-	f.manifest["buildSha256"] = strings.Repeat("f", 64)
-	f.saveManifest(t)
-	f.check(t, Location{})
-}
-
 func TestInvalidMap(t *testing.T) {
-	for field, wrong := range (fields{"version": 2, "x_buildId": webID, "file": "main/index.js", "x_lineLengths": []int{10, -1, 3},
+	for field, wrong := range (fields{"version": 2, "x_buildId": otherID, "file": "mobile/android.hbc", "x_bytecodeSize": -1,
 		"sourceRoot": "/private/", "sourcesContent": []string{"private text"}, "sections": []any{}, "names": []string{}}) {
 		t.Run(field, func(t *testing.T) {
-			f := sample(t, mainFile)
+			f := sample(t)
 			f.source[field] = wrong
 			f.save(t, encode(t, f.source))
 			f.check(t, Location{})
 		})
 	}
-	f := sample(t, mainFile)
+	f := sample(t)
 	valid := encode(t, f.source)
 	for _, raw := range [][]byte{valid[:len(valid)-1], append(valid, '0'),
 		[]byte(`{"\u0066ile":"untrusted",` + string(valid[1:])),
-		[]byte(strings.Replace(string(valid), "[10,4,3]", "[10,null,3]", 1))} {
+		[]byte(strings.Replace(string(valid), `"internalName"`, "null", 1))} {
 		f.save(t, raw)
 		f.check(t, Location{})
 	}
 }
 
 func TestInvalidMappings(t *testing.T) {
-	f := sample(t, mainFile)
-	for _, bad := range []string{"", "!", "g", "AAAA,", "AAAA,,CAAA", "AAAA,CA", "AAAA,CAA", "AAAA,CAAAAA", "AAAA,AAAA",
+	f := sample(t)
+	for _, bad := range []string{"", "!", "g", "AAAA,", "AAAA,,CAAA", "AAAA,CA", "AAAA,CAA", "AAAA,CAAAAA", "AAAA;AAAA",
 		"AAAA,DAAA", "AAAA,CAAD", "AAAA,CADA", "AAAA,CDAA", "AAAA,CEAA", "AAAA,CAAAC", "AAAA,CAAAA,CAAA!",
 		"AAAA;;;AAAA", "AAAA,WAAA", "AAAA,ggggggggA", "AAAA,//////E", "AAAA,gA", "AAAA,B"} {
 		f.source["mappings"] = bad
@@ -255,32 +191,21 @@ func TestInvalidMappings(t *testing.T) {
 }
 
 func TestNoVendorOrPrivatePaths(t *testing.T) {
-	for _, file := range []string{mainFile, webFile} {
-		f := sample(t, file)
-		for _, source := range []string{"", "/Users/name/src/a.ts", `C:\src\a.ts`, "../src/a.ts", "src/./a.ts", "src/../a.ts",
-			"src/%2e%2e/a.ts", "src/secret.ts?token", "src/secret.ts#hash", "src/secret.json", "src//a.ts", "src/vendor/lib.js",
-			"src/node_modules/a.ts", "src/app/third-party/q.js", "src/foo\na.ts", "node_modules/react/index.js"} {
-			if file == webFile {
-				source = "webpack://agent-webclient/./" + source
-			}
-			f.source["sources"] = []string{source, ""}
-			f.save(t, encode(t, f.source))
-			f.check(t, Location{})
-		}
-	}
-	for _, name := range []string{"src/app/a.ts", "webpack://another/./src/app/a.ts", "webpack:///./src/app/a.ts"} {
-		f := sample(t, webFile)
-		f.source["sources"] = []string{name, ""}
+	f := sample(t)
+	for _, source := range []string{"", "/Users/name/src/a.ts", `C:\src\a.ts`, "../src/a.ts", "src/./a.ts", "src/../a.ts",
+		"src/%2e%2e/a.ts", "src/secret.ts?token", "src/secret.ts#hash", "src/secret.json", "src//a.ts", "src/vendor/lib.js",
+		"src/node_modules/a.ts", "src/app/third-party/q.js", "src/foo\na.ts", "node_modules/react/index.js"} {
+		f.source["sources"] = []string{source, ""}
 		f.save(t, encode(t, f.source))
 		f.check(t, Location{})
 	}
 }
 
 func TestArchiveFiles(t *testing.T) {
-	for _, item := range []string{"map", "manifest", "build", "parent", "root"} {
+	for _, item := range []string{"map", "manifest", "parent", "root"} {
 		t.Run(item, func(t *testing.T) {
-			f := sample(t, webFile)
-			p := map[string]string{"map": f.path, "manifest": f.dir + "/manifest.json", "build": f.dir + "/build.json",
+			f := sample(t)
+			p := map[string]string{"map": f.path, "manifest": f.dir + "/manifest.json",
 				"parent": filepath.Dir(f.path), "root": f.root}[item]
 			// Use another directory inside this test's temporary tree.
 			if item == "root" {
@@ -295,7 +220,7 @@ func TestArchiveFiles(t *testing.T) {
 			f.check(t, Location{})
 		})
 	}
-	f := sample(t, mainFile)
+	f := sample(t)
 	must(t, os.Remove(f.path))
 	must(t, unix.Mkfifo(f.path, 0600))
 	f.check(t, Location{})
@@ -306,7 +231,7 @@ func TestArchiveFiles(t *testing.T) {
 }
 
 func TestBoundedDetail(t *testing.T) {
-	f := sample(t, mainFile)
+	f := sample(t)
 	r := New(f.root)
 	frames := make([]Frame, maxFrames)
 	for i := range frames {
@@ -342,32 +267,13 @@ func TestBoundedDetail(t *testing.T) {
 	}
 }
 
-func TestExplicitEndAfterSurrogatePair(t *testing.T) {
-	// For "🙂abc" the first two UTF-16 code units form one emoji.
-	// "E" explicitly ends the mapping before c, even on the last line.
-	f := sample(t, webFile)
-	f.source["mappings"] = "EAAA,E"
-	f.source["x_lineLengths"] = []int{5}
-	f.entry["sha256"] = digest([]byte("🙂abc"))
-	f.manifest["scriptsSha256"] = digest(encode(t, []any{webID, f.info["commit"], "webclient", f.info["version"], [][]any{{webFile, f.entry["sha256"]}}}))
-	f.save(t, encode(t, f.source))
-	for col := int32(1); col <= 6; col++ {
-		f.frame.Column = col
-		var want Location
-		if col == 3 || col == 4 {
-			want = Location{"src/app/sample.ts", 1, 1}
-		}
-		f.check(t, want)
-	}
-}
-
 func TestReadBudget(t *testing.T) {
-	f := sample(t, mainFile)
+	f := sample(t)
 	r := New(f.root)
 	frames := make([]Frame, maxFiles+1)
 	for i := range frames {
 		frames[i] = f.frame
-		frames[i].File = fmt.Sprintf("dist-renderer/assets/index-%08d.js", i)
+		frames[i].Version = fmt.Sprintf("2.0.%d", i)
 	}
 	frames[maxFiles] = f.frame
 	if r.Resolve(t.Context(), frames)[maxFiles].OK() {
@@ -378,13 +284,13 @@ func TestReadBudget(t *testing.T) {
 		t.Fatal("duplicate skipped despite available budget")
 	}
 	archive := reader{root: f.root, remaining: 1}
-	if archive.read("desktop/"+desktopID+"/manifest.json", maxMetadata) != nil {
+	if archive.read("mobile/1.2.3/"+mobileID+"/manifest.json", maxMetadata) != nil {
 		t.Fatal("byte limit ignored")
 	}
 }
 
 func TestConcurrentDetails(t *testing.T) {
-	f := sample(t, mainFile)
+	f := sample(t)
 	r := New(f.root)
 	var wg sync.WaitGroup
 	for range 2 {
@@ -401,13 +307,8 @@ func TestConcurrentDetails(t *testing.T) {
 }
 
 func TestMobileBytecode(t *testing.T) {
-	f := sample(t, "mobile/ios.hbc")
+	f := sample(t)
 	r := New(f.root)
-	if r.Resolve(t.Context(), []Frame{f.frame})[0].OK() {
-		t.Fatal("accepted text lengths")
-	}
-	delete(f.source, "x_lineLengths")
-	f.source["x_bytecodeSize"] = 10
 	f.source["mappings"] = "CAAA,AAEQA,G"
 	f.source["sources"] = []string{"App.tsx"}
 	f.save(t, encode(t, f.source))

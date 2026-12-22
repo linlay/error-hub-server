@@ -1,19 +1,13 @@
 package gateway
 
 import (
-	"crypto/subtle"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/linlay/error-hub-server/internal/desktoperrors"
 )
-
-func validClaim(s string) bool {
-	return len(s) > 0 && len(s) <= 256 && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
-}
 
 func (h *Hub) allowsCollectorHost(host string) bool {
 	if len(h.cfg.AllowedHosts) > 0 {
@@ -42,77 +36,35 @@ func (h *Hub) collect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "Host not allowed")
 		return
 	}
-	var body *desktoperrors.Envelope
-	read := func() bool {
-		raw, ok := desktopBody(w, r, desktoperrors.MaxBytes)
-		if !ok {
-			return false
-		}
-		body = desktoperrors.ParseEnvelope(raw)
-		if body == nil {
-			desktopErrorsFailure(w, desktoperrors.ErrInvalid)
-		}
-		return body != nil
-	}
-	// Named clients need the brand for lookup. Authenticate ID-based requests first.
-	if len(r.Header.Values("X-Project-ID")) == 0 && !read() {
+	ids := r.Header.Values("X-Project-ID")
+	if len(ids) != 1 || ids[0] == "" || strings.Contains(ids[0], ",") {
+		desktopErrorsFailure(w, desktoperrors.ErrInvalid)
 		return
 	}
-	p, status := h.collectorProject(r, body)
-	if status != 0 {
-		writeError(w, status, "Collector not available")
+	p, ok := h.lookup(ids[0])
+	if !ok || !p.Enabled {
+		writeError(w, 404, "Collector not available")
 		return
 	}
 	g := p.gateway
 	if !g.desktopErrorsAvailable(w) || !g.allowReport(w, r) {
 		return
 	}
-	now := g.reportNow()
-	auth := r.Header.Values("Authorization")
-	reject := func() {
-		w.Header().Set("WWW-Authenticate", "Bearer")
-		writeError(w, 401, "Invalid report credential")
-	}
-	if p.Kind == "service" {
-		if len(auth) != 1 {
-			reject()
-			return
-		}
-		scheme, raw, found := strings.Cut(auth[0], " ")
-		if !found || !strings.EqualFold(scheme, "Bearer") || raw == "" || strings.ContainsAny(raw, ", \r\n\t") {
-			reject()
-			return
-		}
-		if subtle.ConstantTimeCompare(hash(raw), p.digest) != 1 {
-			reject()
-			return
-		}
-	} else if len(auth) > 0 {
-		desktopErrorsFailure(w, desktoperrors.ErrInvalid)
-		return
-	}
-	idHeader, forbidden := "X-Device-ID", "X-Instance-ID"
-	if p.Kind == "service" {
-		idHeader, forbidden = forbidden, idHeader
-	}
-	for _, name := range []string{forbidden, "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Admin-Token", "X-Goog-Api-Key", "Referer", "X-User-Id", "X-Username", "X-Email"} {
+	for _, name := range []string{"X-Project-Name", "X-Environment", "X-Instance-ID", "Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Admin-Token", "X-Goog-Api-Key", "Referer", "X-User-Id", "X-Username", "X-Email"} {
 		if len(r.Header.Values(name)) != 0 {
 			desktopErrorsFailure(w, desktoperrors.ErrInvalid)
 			return
 		}
 	}
-	if len(r.Header.Values(idHeader)) != 1 {
+	if len(r.Header.Values("X-Device-ID")) != 1 {
 		desktopErrorsFailure(w, desktoperrors.ErrInvalid)
 		return
 	}
-	if body == nil && !read() {
+	raw, ok := desktopBody(w, r, desktoperrors.MaxBytes)
+	if !ok {
 		return
 	}
-	if p.Brand != body.App.Brand {
-		desktopErrorsFailure(w, desktoperrors.ErrInvalid)
-		return
-	}
-	err := g.desktopErrors.Record(r.Context(), body, r.Header.Get(idHeader), now)
+	err := g.desktopErrors.Record(r.Context(), desktoperrors.ParseEnvelope(raw), r.Header.Get("X-Device-ID"), g.reportNow())
 	if err != nil {
 		desktopErrorsFailure(w, err)
 		return

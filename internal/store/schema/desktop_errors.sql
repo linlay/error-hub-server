@@ -2,16 +2,16 @@ PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS desktop_error_issue (
 	id TEXT PRIMARY KEY,
-	brand TEXT NOT NULL, module TEXT NOT NULL, action TEXT NOT NULL,
+	module TEXT NOT NULL, action TEXT NOT NULL,
 	code TEXT NOT NULL, error_type TEXT NOT NULL,
 	status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','investigating','resolved','regressed')),
 	resolved_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS report_account (
- ref TEXT PRIMARY KEY, subject TEXT NOT NULL UNIQUE
+ ref TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE, username TEXT NOT NULL, named_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS desktop_error_event (
- account_ref TEXT REFERENCES report_account(ref),
+ account_ref TEXT REFERENCES report_account(ref), username TEXT NOT NULL DEFAULT '',
 	event_id TEXT PRIMARY KEY,
 	issue_id TEXT NOT NULL REFERENCES desktop_error_issue(id),
 	device_hash BLOB NOT NULL,

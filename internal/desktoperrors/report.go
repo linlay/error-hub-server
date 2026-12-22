@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -31,9 +32,8 @@ var (
 	webPattern   = regexp.MustCompile(`^(js/(main|[0-9]{1,10}))\.[a-f0-9]{8}(\.chunk)?\.js$`)
 
 	// Limit untrusted client fields to fixed values, even for signed-in users.
-	brandID    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
-	systems    = strings.Fields("darwin win32 linux ios android")
-	hosts      = strings.Fields("desktop browser mobile server")
+	systems    = strings.Fields("darwin win32 ios android")
+	hosts      = strings.Fields("desktop mobile")
 	processes  = strings.Fields("main renderer preload webclient worker service plugin gpu utility native")
 	severities = strings.Fields("warning error fatal")
 	modules    = strings.Fields(`startup shell identity services agent-platform agent-webclient work-panel
@@ -57,12 +57,11 @@ type Frame struct {
 
 // Event is the only projection exposed in Admin. Device IDs are input-only.
 type Event struct {
-	Message     string   `json:"message,omitempty"`
 	Attribution string   `json:"attribution"`
 	Account     *Account `json:"account,omitempty"`
 	EventID     string   `json:"eventId"`
 	OccurredAt  int64    `json:"occurredAt"`
-	Brand       string   `json:"brand"`
+
 	Version     string   `json:"version"`
 	BuildID     string   `json:"buildId"`
 	Host        string   `json:"host"`
@@ -101,7 +100,7 @@ func exactObject(data []byte, fields string, dst any) error {
 		}
 		allowed = slices.Delete(allowed, i, i+1)
 		var value json.RawMessage
-		if dec.Decode(&value) != nil || (name != "userId" && string(value) == "null") {
+		if dec.Decode(&value) != nil || string(value) == "null" {
 			return ErrInvalid
 		}
 	}
@@ -124,32 +123,32 @@ func (f *Frame) UnmarshalJSON(data []byte) error {
 }
 
 type Account struct {
-	Ref     string `json:"ref"`
-	Subject string `json:"subject"`
+	Ref      string `json:"ref"`
+	UserID   string `json:"userId"`
+	Username string `json:"username,omitempty"`
 }
 
-type application struct{ Brand, Version, BuildID string }
+type application struct{ Version, BuildID string }
 
 func (a *application) UnmarshalJSON(data []byte) error {
 	type plain application
-	return exactObject(data, "brand version buildId", (*plain)(a))
+	return exactObject(data, "version buildId", (*plain)(a))
 }
 
 var userIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_:-]{0,127}$`)
 
-const envelopeFields = "eventId occurredAt userId app runtime error breadcrumbs"
+const envelopeFields = "eventId occurredAt userId username app runtime error breadcrumbs"
 
 type Envelope struct {
 	EventID     string          `json:"eventId"`
 	OccurredAt  int64           `json:"occurredAt"`
-	UserID      json.RawMessage `json:"userId"`
+	Username    *string         `json:"username"`
+	UserID      *string         `json:"userId"`
 	App         application     `json:"app"`
 	Runtime     json.RawMessage `json:"runtime"`
 	Error       json.RawMessage `json:"error"`
 	Breadcrumbs []string        `json:"breadcrumbs"`
 }
-
-func ValidBrand(s string) bool { return brandID.MatchString(s) }
 
 func ParseEnvelope(data []byte) *Envelope {
 	var body Envelope
@@ -160,25 +159,21 @@ func ParseEnvelope(data []byte) *Envelope {
 }
 
 func decodeReport(body *Envelope, id string, source Source, now time.Time) (Report, error) {
-	service := source == Service
 	if body == nil || !idPattern.MatchString(id) ||
 		!idPattern.MatchString(body.EventID) || body.OccurredAt <= now.Add(-retention).UnixMilli() || body.OccurredAt > now.Add(5*time.Minute).UnixMilli() ||
 		body.Breadcrumbs == nil || len(body.Breadcrumbs) > 20 {
 		return Report{}, ErrInvalid
 	}
-	if len(body.UserID) != 0 && !source.DesktopSource() {
+	if (body.UserID != nil && !source.DesktopSource()) || (body.Username != nil && body.UserID == nil) {
 		return Report{}, ErrInvalid
 	}
 	app := body.App
 	var runtime struct{ Host, HostVersion, OS, Arch, Process string }
 	var failure struct {
-		Severity, Module, Action, Code, Type, Message string
-		Frames                                        []Frame
+		Severity, Module, Action, Code, Type string
+		Frames                               []Frame
 	}
 	fields := "severity module action code type frames"
-	if source == Service {
-		fields += " message"
-	}
 	if exactObject(body.Runtime, "host hostVersion os arch process", &runtime) != nil ||
 		exactObject(body.Error, fields, &failure) != nil || !slices.Contains(hosts, runtime.Host) || !slices.Contains(systems, runtime.OS) ||
 		!slices.Contains([]string{"arm64", "x64", "amd64", "unknown"}, runtime.Arch) ||
@@ -190,30 +185,30 @@ func decodeReport(body *Envelope, id string, source Source, now time.Time) (Repo
 		DeviceID: id,
 		Event: Event{
 			EventID: body.EventID, OccurredAt: min(body.OccurredAt, now.UnixMilli()),
-			Brand: app.Brand, Version: app.Version, BuildID: app.BuildID,
+			Version: app.Version, BuildID: app.BuildID,
 			Host: runtime.Host, HostVersion: runtime.HostVersion, OS: runtime.OS,
 			Arch: runtime.Arch, Process: runtime.Process,
 			Module: failure.Module, Action: failure.Action, Code: failure.Code,
-			Severity: failure.Severity, ErrorType: failure.Type, Message: failure.Message,
+			Severity: failure.Severity, ErrorType: failure.Type,
 			Frames: failure.Frames, Breadcrumbs: body.Breadcrumbs,
 		},
 	}
-	if !service && !ValidBrand(r.Brand) {
-		return Report{}, ErrInvalid
-	}
-	if service {
-		if !validateService(&r.Event) {
+	r.Attribution = "anonymous"
+	// Diagnostic identity is never an authentication credential.
+	if body.UserID != nil {
+		id := *body.UserID
+		if id == "app" || !userIDPattern.MatchString(id) {
 			return Report{}, ErrInvalid
 		}
-		return r, nil
-	}
-	r.Attribution = "anonymous"
-	// Client-supplied diagnostics never establish an authenticated identity.
-	var userID string
-	if r.Brand == "zenmind" && r.Host == "desktop" && json.Unmarshal(body.UserID, &userID) == nil &&
-		userID != "app" && userIDPattern.MatchString(userID) {
+		r.Account = &Account{UserID: id}
+		if body.Username != nil {
+			name := *body.Username
+			if len(name) == 0 || len(name) > 256 || strings.TrimSpace(name) != name || strings.IndexFunc(name, unicode.IsControl) >= 0 || strings.Contains(name, "@") {
+				return Report{}, ErrInvalid
+			}
+			r.Account.Username = name
+		}
 		r.Attribution = "associated"
-		r.Account = &Account{Subject: userID}
 	}
 	if source == Mobile || source == Platform {
 		if !source.accept(&r.Event) {
@@ -221,10 +216,12 @@ func decodeReport(body *Envelope, id string, source Source, now time.Time) (Repo
 		}
 		return r, nil
 	}
-	if source.DesktopSource() && r.Host != "desktop" || (source == Desktop && r.Process == "webclient") || (source == WebClient && (r.Process != "webclient" || r.Module != "agent-webclient")) {
+	if !source.DesktopSource() || r.Host != "desktop" || (r.OS != "darwin" && r.OS != "win32") ||
+		(source == Desktop && r.Process == "webclient") ||
+		(source == WebClient && (r.Process != "webclient" || r.Module != "agent-webclient" || !buildPattern.MatchString(r.BuildID))) {
 		return Report{}, ErrInvalid
 	}
-	if r.Host == "server" || !versionPattern.MatchString(r.Version) ||
+	if !versionPattern.MatchString(r.Version) ||
 		(r.BuildID != "unknown" && !buildPattern.MatchString(r.BuildID)) ||
 		!slices.Contains(processes, r.Process) || !slices.Contains(modules, r.Module) ||
 		!slices.Contains(actions, r.Action) || !slices.Contains(codes, r.Code) ||
@@ -236,7 +233,7 @@ func decodeReport(body *Envelope, id string, source Source, now time.Time) (Repo
 		if !isWeb && !entryPattern.MatchString(frame.File) && !chunkPattern.MatchString(frame.File) {
 			return Report{}, ErrInvalid
 		}
-		if isWeb != (r.Process == "webclient") || (isWeb && r.BuildID == "unknown") {
+		if isWeb != (r.Process == "webclient") {
 			return Report{}, ErrInvalid
 		}
 	}
@@ -249,7 +246,7 @@ func decodeReport(body *Envelope, id string, source Source, now time.Time) (Repo
 }
 
 func (e Event) issueID(source Source) string {
-	key := strings.Join([]string{e.Brand, e.Process, e.Module, e.Action, e.Code}, "|")
+	key := strings.Join([]string{string(source), e.Process, e.Module, e.Action, e.Code}, "|")
 	if source == Mobile {
 		key += "|" + e.OS
 		if !strings.HasPrefix(e.Code, "DATABASE_") {
@@ -260,8 +257,6 @@ func (e Event) issueID(source Source) string {
 	switch {
 	case source == Platform && e.Code != "PANIC":
 	case source == Mobile && strings.HasPrefix(e.Code, "DATABASE_"):
-	case source == Service:
-		key += "|" + e.ErrorType
 	case slices.Contains([]string{"UPDATE_CHECKSUM_MISMATCH", "SERVICE_UNAVAILABLE", "AUTHENTICATION_FAILED", "PERMISSION_DENIED"}, e.Code):
 	default:
 		var top Frame
