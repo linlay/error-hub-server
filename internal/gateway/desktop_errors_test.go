@@ -63,7 +63,7 @@ func newErrorFixture(t *testing.T) *errorFixture {
 	f.sample = desktoperrors.Report{
 		DeviceID: strings.Repeat("1", 32),
 		Event: desktoperrors.Event{
-			AuthMode: "anonymous", Host: "desktop", EventID: fmt.Sprintf("%032x", 1),
+			Attribution: "anonymous", Host: "desktop", EventID: fmt.Sprintf("%032x", 1),
 			OccurredAt: f.now.UnixMilli(), Brand: "zenmind", Version: "0.5.83", BuildID: mapBuild,
 			OS: "win32", Arch: "x64", Process: "main", Module: "updates", Action: "verify-package",
 			Code: "UPDATE_CHECKSUM_MISMATCH", Severity: "error", ErrorType: "Error",
@@ -531,9 +531,9 @@ func TestDesktopErrorsWireContract(t *testing.T) {
 	id := f.page(t, "").Items[0].ID
 	item := object(`{"brand":"zenmind","module":"updates","action":"verify-package","code":"UPDATE_CHECKSUM_MISMATCH",
 		"errorType":"Error","severity":"error","status":"open","version":"0.5.83","os":"win32",
-		"firstSeen":1797060720000,"lastSeen":1797060720000,"events":1,"devices":1,"authenticated":0,"accounts":0,"host":"desktop"}`)
+		"firstSeen":1797060720000,"lastSeen":1797060720000,"events":1,"devices":1,"associated":0,"accounts":0,"host":"desktop"}`)
 	item["id"] = id
-	want := object(`{"total":1,"page":1,"pageSize":20,"summary":{"events":1,"devices":1,"issues":1,"fatal":0,"authenticated":0,"accounts":0},
+	want := object(`{"total":1,"page":1,"pageSize":20,"summary":{"events":1,"devices":1,"issues":1,"fatal":0,"associated":0,"accounts":0},
 		"trend":[{"day":"2026-12-12","events":1}]}`)
 	want["items"] = []any{item}
 	if !reflect.DeepEqual(page, want) {
@@ -629,12 +629,6 @@ func TestNamedCollector(t *testing.T) {
 	}
 	post(204, nil)
 	post(204, nil)
-	body := strings.Replace(sampleReport, "{", `{"requireAuth":true,`, 1)
-	checkDesktopResponse(t, f.request("POST", collectPath, body, "", func(r *http.Request) {
-		r.Header.Del("X-Project-ID")
-		r.Header.Set("X-Project-Name", "Test")
-		r.Header.Set("X-Environment", "dev")
-	}), 400)
 	for _, key := range []string{"X-Project-Name", "X-Environment"} {
 		post(400, func(r *http.Request) { r.Header.Del(key) })
 		post(400, func(r *http.Request) { r.Header.Add(key, r.Header.Get(key)) })

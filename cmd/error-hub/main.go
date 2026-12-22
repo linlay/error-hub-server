@@ -12,7 +12,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/linlay/error-hub-server/internal/gateway"
 	"github.com/linlay/error-hub-server/ui"
 )
@@ -31,22 +30,6 @@ func main() {
 		log.Fatal("error-hub accepts configuration through environment variables only")
 	}
 	cfg := gateway.Config{Dir: dir, MapsDir: os.Getenv("ERROR_MAPS_DIR"), InitialPassword: os.Getenv("INITIAL_ADMIN_PASSWORD"), Secure: os.Getenv("COOKIE_SECURE") == "true", UI: ui.Assets()}
-	cfg.SSOIssuer = os.Getenv("ERROR_HUB_SSO_ISSUER")
-	cfg.SSOAudience = os.Getenv("ERROR_HUB_SSO_AUDIENCE")
-	if pemPath := os.Getenv("ERROR_HUB_SSO_PUBLIC_KEY"); pemPath != "" || cfg.SSOIssuer != "" || cfg.SSOAudience != "" {
-		if cfg.SSOIssuer == "" || cfg.SSOAudience == "" || pemPath == "" {
-			log.Fatal("SSO requires issuer, audience and RSA public key file")
-		}
-		pem, err := os.ReadFile(pemPath)
-		if err != nil {
-			log.Fatal("cannot read SSO public key")
-		}
-		key, err := jwt.ParseRSAPublicKeyFromPEM(pem)
-		if err != nil || key.N.BitLen() < 2048 {
-			log.Fatal("invalid SSO RSA public key")
-		}
-		cfg.SSOPublicKey = key
-	}
 	for v := range strings.SplitSeq(os.Getenv("ERROR_HUB_ALLOWED_HOSTS"), ",") {
 		if s := strings.TrimSpace(v); s != "" {
 			cfg.AllowedHosts = append(cfg.AllowedHosts, s)

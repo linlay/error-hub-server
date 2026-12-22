@@ -58,7 +58,7 @@ type Frame struct {
 // Event is the only projection exposed in Admin. Device IDs are input-only.
 type Event struct {
 	Message     string   `json:"message,omitempty"`
-	AuthMode    string   `json:"authMode"`
+	Attribution string   `json:"attribution"`
 	Account     *Account `json:"account,omitempty"`
 	EventID     string   `json:"eventId"`
 	OccurredAt  int64    `json:"occurredAt"`
@@ -101,7 +101,7 @@ func exactObject(data []byte, fields string, dst any) error {
 		}
 		allowed = slices.Delete(allowed, i, i+1)
 		var value json.RawMessage
-		if dec.Decode(&value) != nil || string(value) == "null" {
+		if dec.Decode(&value) != nil || (name != "userId" && string(value) == "null") {
 			return ErrInvalid
 		}
 	}
@@ -125,12 +125,8 @@ func (f *Frame) UnmarshalJSON(data []byte) error {
 
 type Account struct {
 	Ref     string `json:"ref"`
-	Issuer  string `json:"-"`
 	Subject string `json:"subject"`
-	Name    string `json:"name,omitempty"`
 }
-
-var ErrAuthRequired = errors.New("authentication required")
 
 type application struct{ Brand, Version, BuildID string }
 
@@ -139,12 +135,14 @@ func (a *application) UnmarshalJSON(data []byte) error {
 	return exactObject(data, "brand version buildId", (*plain)(a))
 }
 
-const envelopeFields = "eventId occurredAt requireAuth app runtime error breadcrumbs"
+var userIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_:-]{0,127}$`)
+
+const envelopeFields = "eventId occurredAt userId app runtime error breadcrumbs"
 
 type Envelope struct {
 	EventID     string          `json:"eventId"`
 	OccurredAt  int64           `json:"occurredAt"`
-	RequireAuth bool            `json:"requireAuth"`
+	UserID      json.RawMessage `json:"userId"`
 	App         application     `json:"app"`
 	Runtime     json.RawMessage `json:"runtime"`
 	Error       json.RawMessage `json:"error"`
@@ -161,15 +159,15 @@ func ParseEnvelope(data []byte) *Envelope {
 	return &body
 }
 
-func decodeReport(body *Envelope, id string, source Source, account *Account, now time.Time) (Report, error) {
+func decodeReport(body *Envelope, id string, source Source, now time.Time) (Report, error) {
 	service := source == Service
 	if body == nil || !idPattern.MatchString(id) ||
 		!idPattern.MatchString(body.EventID) || body.OccurredAt <= now.Add(-retention).UnixMilli() || body.OccurredAt > now.Add(5*time.Minute).UnixMilli() ||
 		body.Breadcrumbs == nil || len(body.Breadcrumbs) > 20 {
 		return Report{}, ErrInvalid
 	}
-	if body.RequireAuth && !service && account == nil {
-		return Report{}, ErrAuthRequired
+	if len(body.UserID) != 0 && !source.DesktopSource() {
+		return Report{}, ErrInvalid
 	}
 	app := body.App
 	var runtime struct{ Host, HostVersion, OS, Arch, Process string }
@@ -203,24 +201,27 @@ func decodeReport(body *Envelope, id string, source Source, account *Account, no
 	if !service && !ValidBrand(r.Brand) {
 		return Report{}, ErrInvalid
 	}
-	if source == Platform || source == Mobile {
-		if account != nil || body.RequireAuth || !source.accept(&r.Event) {
-			return Report{}, ErrInvalid
-		}
-		return r, nil
-	}
 	if service {
 		if !validateService(&r.Event) {
 			return Report{}, ErrInvalid
 		}
 		return r, nil
 	}
-	r.AuthMode = "anonymous"
-	if account != nil {
-		r.AuthMode = "authenticated"
-		r.Account = account
+	r.Attribution = "anonymous"
+	// Client-supplied diagnostics never establish an authenticated identity.
+	var userID string
+	if r.Brand == "zenmind" && r.Host == "desktop" && json.Unmarshal(body.UserID, &userID) == nil &&
+		userID != "app" && userIDPattern.MatchString(userID) {
+		r.Attribution = "associated"
+		r.Account = &Account{Subject: userID}
 	}
-	if (source == Desktop && r.Process == "webclient") || (source == WebClient && (r.Process != "webclient" || r.Module != "agent-webclient")) {
+	if source == Mobile || source == Platform {
+		if !source.accept(&r.Event) {
+			return Report{}, ErrInvalid
+		}
+		return r, nil
+	}
+	if source.DesktopSource() && r.Host != "desktop" || (source == Desktop && r.Process == "webclient") || (source == WebClient && (r.Process != "webclient" || r.Module != "agent-webclient")) {
 		return Report{}, ErrInvalid
 	}
 	if r.Host == "server" || !versionPattern.MatchString(r.Version) ||

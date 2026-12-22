@@ -45,14 +45,21 @@ func TestPlatformMobileIntake(t *testing.T) {
 					}
 				}), status)
 			}
-			post(body, 204, false)
+			if name == "agent-platform" {
+				post(body, 400, false)
+				post(strings.Replace(body, "{", `{"userId":"zenmind-user:6",`, 1), 204, true)
+			} else {
+				post(body, 204, false)
+				post(strings.Replace(body, "{", `{"userId":"user",`, 1), 400, true)
+				post(strings.ReplaceAll(body, "android", "ios"), 204, true)
+			}
 			post(body, 204, true)
-			post(sampleReport, 400, false)
-			post(strings.Replace(body, "fatal", "warning", 1), 400, false)
-			post(strings.Replace(body, r.Frames[0].File, "mobile/ios.hbc", 1), 400, false)
-			post(strings.Replace(body, r.Frames[0].File, "internal/../../private.go", 1), 400, false)
-			post(strings.Replace(body, "\"frames\":", "\"message\":\"sensitive\",\"frames\":", 1), 400, false)
-			post(strings.Replace(body, r.Module, "unknown", 1), 400, false)
+			post(sampleReport, 400, true)
+			post(strings.Replace(body, "fatal", "warning", 1), 400, true)
+			post(strings.Replace(body, r.Frames[0].File, "mobile/ios.hbc", 1), 400, true)
+			post(strings.Replace(body, r.Frames[0].File, "internal/../../private.go", 1), 400, true)
+			post(strings.Replace(body, "\"frames\":", "\"message\":\"sensitive\",\"frames\":", 1), 400, true)
+			post(strings.Replace(body, r.Module, "unknown", 1), 400, true)
 			checkDesktopResponse(t, f.request("POST", collectPath, body, ""), 400)
 		})
 	}

@@ -4,7 +4,6 @@ package gateway
 import (
 	"context"
 	"crypto/rand"
-	"crypto/rsa"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -32,8 +31,6 @@ type Config struct {
 	Proxies, AllowedHosts         []string
 	Secure                        bool
 	UI                            fs.FS
-	SSOIssuer, SSOAudience        string
-	SSOPublicKey                  *rsa.PublicKey
 }
 type Gateway struct {
 	desktopErrors      *desktoperrors.Store
