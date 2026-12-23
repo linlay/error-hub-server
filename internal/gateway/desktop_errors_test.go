@@ -631,7 +631,7 @@ func TestFixedCollector(t *testing.T) {
 	}
 	post(204, nil)
 	post(204, nil)
-	for _, key := range []string{"X-Project-Name", "X-Environment", "X-Instance-ID", "Authorization", "Cookie", "Content-Type", "X-Project-ID"} {
+	for _, key := range []string{"X-Instance-ID", "Authorization", "Cookie", "Content-Type", "X-Project-ID"} {
 		status := 400
 		if key == "Content-Type" {
 			status = 415

@@ -50,7 +50,7 @@ func (h *Hub) collect(w http.ResponseWriter, r *http.Request) {
 	if !g.desktopErrorsAvailable(w) || !g.allowReport(w, r) {
 		return
 	}
-	for _, name := range []string{"X-Project-Name", "X-Environment", "X-Instance-ID", "Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Admin-Token", "X-Goog-Api-Key", "Referer", "X-User-Id", "X-Username", "X-Email"} {
+	for _, name := range []string{"X-Instance-ID", "Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Admin-Token", "X-Goog-Api-Key", "Referer", "X-User-Id", "X-Username", "X-Email"} {
 		if len(r.Header.Values(name)) != 0 {
 			desktopErrorsFailure(w, desktoperrors.ErrInvalid)
 			return
