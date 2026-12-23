@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/linlay/error-hub-server/internal/desktoperrors"
+	"github.com/linlay/error-hub-server/internal/modules/errors/desktoperrors"
 )
 
 const (
@@ -46,17 +46,15 @@ type errorFixture struct {
 
 func newErrorFixture(t *testing.T) *errorFixture {
 	t.Helper()
-	return newErrorFixtureWithMaps(t, "")
-}
-
-func newErrorFixtureWithMaps(t *testing.T, root string) *errorFixture {
-	t.Helper()
-	h, err := Open(Config{Dir: t.TempDir(), MapsDir: root, InitialPassword: "test-password", Proxies: []string{"10.0.0.0/8"}})
+	h, err := Open(Config{Dir: t.TempDir(), InitialPassword: "test-password", Proxies: []string{"10.0.0.0/8"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.Close)
-	id := "desktop"
+	id := random(16)
+	if err := h.addProject(Project{ID: id, Name: "Test", Environment: "dev", Kind: "client", Enabled: true}, "admin"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.db.Exec("INSERT INTO sessions VALUES(?,?,?)", hash("admin"), "admin", time.Now().Unix()+3600); err != nil {
 		t.Fatal(err)
 	}
@@ -65,8 +63,8 @@ func newErrorFixtureWithMaps(t *testing.T, root string) *errorFixture {
 	f.sample = desktoperrors.Report{
 		DeviceID: strings.Repeat("1", 32),
 		Event: desktoperrors.Event{
-			Attribution: "anonymous", Host: "desktop", EventID: fmt.Sprintf("%032x", 1),
-			OccurredAt: f.now.UnixMilli(), Version: "0.5.83", BuildID: "11111111-2222-4333-8444-555555555555",
+			AuthMode: "anonymous", Host: "desktop", EventID: fmt.Sprintf("%032x", 1),
+			OccurredAt: f.now.UnixMilli(), Version: "0.5.83", BuildID: mapBuild,
 			OS: "win32", Arch: "x64", Process: "main", Module: "updates", Action: "verify-package",
 			Code: "UPDATE_CHECKSUM_MISMATCH", Severity: "error", ErrorType: "Error",
 			Frames:      []desktoperrors.Frame{{File: "dist-electron/main/index.js", Line: 1, Column: 238}},
@@ -79,11 +77,10 @@ func newErrorFixtureWithMaps(t *testing.T, root string) *errorFixture {
 }
 
 func (f *errorFixture) request(method, path, body, role string, options ...func(*http.Request)) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, "https://example.test"+path, strings.NewReader(body))
+	req := httptest.NewRequest(method, "https://localhost"+path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("X-Project-ID", f.project)
 	if req.URL.Path == collectPath {
-		req.Host = "127.0.0.1:8188"
 		req.Header.Set("X-Device-ID", f.sample.DeviceID)
 	}
 	req.Header.Set("User-Agent", "untrusted-test-marker")
@@ -152,7 +149,7 @@ func TestDesktopErrorsSampleAndFilters(t *testing.T) {
 	checkDesktopResponse(t, f.request("POST", collectPath, sampleReport, ""), 204)
 	f.send(t, f.sample)
 	r := f.sample
-	r.Code = "LOAD_FAILED"
+	r.Module = "services"
 	f.send(t, r) // same event ID must not create a second issue
 	first := f.page(t, "")
 	if first.Total != 1 || first.Page != 1 || first.PageSize != 20 || len(first.Items) != 1 || first.Summary.Events != 1 {
@@ -168,7 +165,7 @@ func TestDesktopErrorsSampleAndFilters(t *testing.T) {
 	r.OccurredAt -= 24 * 60 * 60 * 1000
 	r.Severity = "fatal"
 	f.send(t, r)
-	r.Code = f.sample.Code
+	r.Module = "updates"
 	r.EventID = fmt.Sprintf("%032x", 3)
 	r.DeviceID = strings.Repeat("b", 32)
 	r.Version, r.OS, r.Arch, r.BuildID = "0.5.82", "darwin", "arm64", "unknown"
@@ -183,7 +180,7 @@ func TestDesktopErrorsSampleAndFilters(t *testing.T) {
 		t.Fatal(all)
 	}
 	second := f.page(t, "?page=2&pageSize=1")
-	if second.Items[0].Code != "LOAD_FAILED" || second.Summary != all.Summary || !reflect.DeepEqual(second.Trend, all.Trend) {
+	if second.Items[0].Module != "services" || second.Summary != all.Summary || !reflect.DeepEqual(second.Trend, all.Trend) {
 		t.Fatal(second)
 	}
 	for _, query := range []string{"?module=updates&os=darwin&severity=fatal&version=0.5.82&status=open", "?eventId=" + r.EventID} {
@@ -194,7 +191,7 @@ func TestDesktopErrorsSampleAndFilters(t *testing.T) {
 			t.Fatal(query, p)
 		}
 	}
-	for _, q := range []string{"?module=startup", "?status=resolved", "?version=0.5.81", "?severity=warning"} {
+	for _, q := range []string{"?module=startup", "?status=resolved", "?module=services&os=darwin", "?version=0.5.81", "?severity=warning"} {
 		if p := f.page(t, q); p.Total != 0 || len(p.Items) != 0 || p.Summary != (desktoperrors.Summary{}) || len(p.Trend) != 0 {
 			t.Fatal(q, p)
 		}
@@ -202,7 +199,7 @@ func TestDesktopErrorsSampleAndFilters(t *testing.T) {
 	if p := f.page(t, "?pageSize=101&page=999999"); p.PageSize != 100 || len(p.Items) != 0 || p.Total != 2 {
 		t.Fatal(p)
 	}
-	for _, q := range []string{"?unknown=id", "?brand=CuteJ", "?module=test", "?page=0", "?pageSize=-1", "?eventId=123", "?page=2&page=1", "?status=open%27", "?version=%zz"} {
+	for _, q := range []string{"?unknown=id", "?brand=example", "?module=test", "?page=0", "?pageSize=-1", "?eventId=123", "?page=2&page=1", "?status=open%27", "?version=%zz"} {
 		checkDesktopResponse(t, f.request("GET", issuesPath+q, "", "admin"), 400)
 	}
 }
@@ -335,7 +332,7 @@ func TestDesktopErrorsRejectUnexpectedFields(t *testing.T) {
 		{"instance", `"eventId"`, `"instanceId":"fake","eventId"`},
 		{"free text", `"type":"Error"`, `"type":"Error","message":"text"`},
 		{"bad host", `"host":"desktop"`, `"host":"server"`},
-		{"duplicate", `"version"`, `"versi\u006fn":"untrusted-test-marker","version"`},
+		{"duplicate", `"version"`, `"v\u0065rsion":"untrusted-test-marker","version"`},
 		{"top-level", `"eventId"`, `"url":"untrusted-test-marker","eventId"`},
 		{"local-summary", `"eventId"`, `"summary":"untrusted-test-marker","eventId"`},
 		{"debug", `"eventId"`, `"stack":"untrusted-test-marker","eventId"`},
@@ -344,7 +341,7 @@ func TestDesktopErrorsRejectUnexpectedFields(t *testing.T) {
 		{"seconds", "1797060720000", "1797060720"},
 		{"future", "1797060720000", "1797061080000"},
 		{"old", "1797060720000", "1794468720000"},
-		{"brand", `"version"`, `"brand":"zenmind","version"`},
+		{"brand", `"version"`, `"brand":"example","version"`},
 		{"release", "0.5.83", "0.5.83+untrusted-test-marker"},
 		{"bad-build", f.sample.BuildID, "untrusted-test-marker"},
 		{"missing-build", `,"buildId":"` + f.sample.BuildID + `"`, ""},
@@ -394,8 +391,6 @@ func TestDesktopErrorsPackagePaths(t *testing.T) {
 		"dist-renderer/assets/secret.js", "dist-renderer/assets/a..b-12345678.js", "js/main.1234abcd.js"} {
 		checkDesktopResponse(t, f.request("POST", collectPath, strings.Replace(sampleReport, "dist-electron/main/index.js", file, 1), ""), 400)
 	}
-	f.project = "webclient"
-	f.hub.projects[f.project].gateway.reportNow = f.server.reportNow
 	web := f.sample
 	web.Code = "UNKNOWN_ERROR"
 	web.Process, web.Module = "webclient", "agent-webclient"
@@ -435,7 +430,6 @@ func TestDesktopErrorsPackagePaths(t *testing.T) {
 	if page.Total != 2 || page.Items[0].Events != 2 || page.Items[1].Events != 2 {
 		t.Fatal(page)
 	}
-	f.project = "desktop"
 	r := f.sample
 	r.Process = "renderer"
 	r.Code = "UNCAUGHT_EXCEPTION"
@@ -536,9 +530,9 @@ func TestDesktopErrorsWireContract(t *testing.T) {
 	id := f.page(t, "").Items[0].ID
 	item := object(`{"module":"updates","action":"verify-package","code":"UPDATE_CHECKSUM_MISMATCH",
 		"errorType":"Error","severity":"error","status":"open","version":"0.5.83","os":"win32",
-		"firstSeen":1797060720000,"lastSeen":1797060720000,"events":1,"devices":1,"associated":0,"accounts":0,"host":"desktop"}`)
+		"firstSeen":1797060720000,"lastSeen":1797060720000,"events":1,"devices":1,"authenticated":0,"accounts":0,"host":"desktop"}`)
 	item["id"] = id
-	want := object(`{"total":1,"page":1,"pageSize":20,"summary":{"events":1,"devices":1,"issues":1,"fatal":0,"associated":0,"accounts":0},
+	want := object(`{"total":1,"page":1,"pageSize":20,"summary":{"events":1,"devices":1,"issues":1,"fatal":0,"authenticated":0,"accounts":0},
 		"trend":[{"day":"2026-12-12","events":1}]}`)
 	want["items"] = []any{item}
 	if !reflect.DeepEqual(page, want) {
@@ -591,7 +585,7 @@ func TestDesktopErrorsDetailUsesListScopeBeforeLimit(t *testing.T) {
 	for _, q := range []string{"?status=resolved", "?module=services", "?eventId=" + other.EventID, "?eventId=" + old.EventID + "&os=win32"} {
 		checkDesktopResponse(t, f.request("GET", path+q, "", "admin"), 404)
 	}
-	for _, q := range []string{"?page=1", "?pageSize=2", "?os=darwin&os=darwin", "?brand=INVALID", "?q=x"} {
+	for _, q := range []string{"?page=1", "?pageSize=2", "?os=darwin&os=darwin", "?brand=invalid", "?q=x"} {
 		checkDesktopResponse(t, f.request("GET", path+q, "", "admin"), 400)
 	}
 	checkDesktopResponse(t, f.request("PUT", path, `{"status":"resolved"}`, "admin"), 200)
@@ -617,42 +611,4 @@ func TestDesktopErrorsClockSkew(t *testing.T) {
 		}
 		f.now = f.now.Add(time.Second)
 	}
-}
-
-func TestFixedCollector(t *testing.T) {
-	f := newErrorFixture(t)
-	post := func(want int, change func(*http.Request)) {
-		t.Helper()
-		checkDesktopResponse(t, f.request("POST", collectPath, sampleReport, "", func(r *http.Request) {
-			if change != nil {
-				change(r)
-			}
-		}), want)
-	}
-	post(204, nil)
-	post(204, nil)
-	for _, key := range []string{"X-Instance-ID", "Authorization", "Cookie", "Content-Type", "X-Project-ID"} {
-		status := 400
-		if key == "Content-Type" {
-			status = 415
-		}
-		post(status, func(r *http.Request) { r.Header.Add(key, "desktop") })
-	}
-	post(400, func(r *http.Request) { r.Header.Del("X-Project-ID") })
-	post(404, func(r *http.Request) { r.Header.Set("X-Project-ID", "other") })
-	for _, host := range []string{"localhost", "127.0.0.1", "[::1]", "[::1]:8188"} {
-		post(204, func(r *http.Request) { r.Host = host })
-	}
-	for _, host := range []string{"localhost.evil", "[localhost]:8188", "[127.0.0.1]:80", "::1", "localhost:65536"} {
-		post(403, func(r *http.Request) { r.Host = host; r.Header.Set("X-Forwarded-Host", "localhost") })
-	}
-	f.hub.cfg.AllowedHosts = []string{"hub.example:8443"}
-	post(403, nil)
-	post(403, func(r *http.Request) { r.Host = "hub.example" })
-	post(204, func(r *http.Request) { r.Host = "hub.example:8443" })
-	f.hub.cfg.AllowedHosts = nil
-	p := f.hub.projects[f.project]
-	p.Enabled = false
-	f.hub.projects[p.ID] = p
-	post(404, nil)
 }

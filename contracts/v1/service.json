@@ -1,0 +1,16 @@
+{
+  "eventId": "00000000000000000000000000000002",
+  "occurredAt": 1797060720000,
+  "app": { "version": "1.2.3", "buildId": "unknown" },
+  "runtime": { "host": "server", "os": "linux", "arch": "amd64", "process": "service" },
+  "error": {
+    "severity": "error",
+    "module": "worker",
+    "action": "execute",
+    "code": "TASK_FAILED",
+    "type": "TimeoutError",
+    "message": "Queue timeout",
+    "frames": [{ "file": "internal/worker.go", "line": 20, "column": 3 }]
+  },
+  "breadcrumbs": []
+}

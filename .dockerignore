@@ -6,3 +6,8 @@
 **/*.sqlite*
 **/*.map
 bin
+
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx

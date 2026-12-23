@@ -1,0 +1,19 @@
+{
+  "feedbackId": "00000000000000000000000000000010",
+  "category": "bug",
+  "content": "Windows 下执行 Maven 构建时编码乱码，切换到 pwsh 7 后正常。",
+  "contact": "",
+  "context": {
+    "deploymentMode": "desktop_bundled",
+    "version": "0.6.0",
+    "os": "win32",
+    "osVersion": "10.0.26100",
+    "arch": "x64",
+    "toolchains": {
+      "powershell": "5.1.26100",
+      "pwsh": "7.4.6",
+      "maven": "3.9.9"
+    },
+    "eventIds": ["00000000000000000000000000000001"]
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "deploymentMode": "desktop_bundled",
+  "channel": "beta",
+  "version": "0.6.0",
+  "os": "darwin",
+  "arch": "arm64"
+}

@@ -1,0 +1,9 @@
+projects:
+  - name: desktop
+    kind: client
+  - name: webclient
+    kind: client
+  - name: platform
+    kind: client
+  - name: mobile
+    kind: client

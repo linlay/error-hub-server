@@ -10,7 +10,9 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
@@ -76,6 +78,7 @@ var (
 	badJSON  = errors.New("invalid private artifact")
 	hash     = regexp.MustCompile(`^[a-f0-9]{64}$`)
 	revision = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
+	script   = regexp.MustCompile(`^(dist-electron|dist-renderer)/([\w-]+/)*[\w.-]+\.[cm]?js$`)
 )
 
 // encoding/json normally accepts duplicate and case-insensitive field names.
@@ -109,16 +112,16 @@ func object(raw []byte, fields map[string]any) bool {
 }
 
 // Bound arrays before expanding them, even for malformed maps.
-type stringArray []string
+type array[T any] []T
 
-func (a *stringArray) UnmarshalJSON(raw []byte) error {
+func (a *array[T]) UnmarshalJSON(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if t, err := dec.Token(); err != nil || t != json.Delim('[') {
 		return badJSON
 	}
-	*a = stringArray{}
+	*a = array[T]{}
 	for dec.More() {
-		var item string
+		var item T
 		if len(*a) >= 1<<19 || dec.Decode(&item) != nil {
 			return badJSON
 		}
@@ -135,28 +138,65 @@ type entry struct{ file, sha, mapSHA string }
 
 func (e *entry) UnmarshalJSON(raw []byte) error {
 	if !object(raw, map[string]any{"file": &e.file, "sha256": &e.sha, "mapSha256": &e.mapSHA}) ||
-		(e.file != "mobile/ios.hbc" && e.file != "mobile/android.hbc") ||
-		!hash.MatchString(e.sha) || !hash.MatchString(e.mapSHA) {
+		len(e.file) > 256 || !fs.ValidPath(e.file) || strings.Contains(e.file, "..") ||
+		!hash.MatchString(e.sha) || (e.mapSHA != "" && !hash.MatchString(e.mapSHA)) {
 		return badJSON
 	}
 	return nil
 }
 
-func (r *reader) mapHash(dir string, b build) string {
+func (r *reader) webBuild(dir, checksum, id, version, commit string) bool {
+	data := r.read(dir+"build.json", maxMetadata)
+	var webID, webCommit, webVersion, stamp string
+	if data == nil || digest(data) != checksum || !object(data, map[string]any{
+		"id": &webID, "commit": &webCommit, "version": &webVersion, "builtAt": &stamp,
+	}) {
+		return false
+	}
+	_, err := time.Parse(time.RFC3339Nano, stamp)
+	return err == nil && webID == id && webVersion == version && webCommit == commit
+}
+
+func (r *reader) manifest(dir string, b build) map[string]string {
 	var schema int
-	var id, commit, brand, ver, checksum string
+	var id, commit, ver, checksum, buildSHA string
 	var files []entry
-	if !object(r.read(dir+"manifest.json", maxMetadata), map[string]any{
-		"schemaVersion": &schema, "buildId": &id, "commit": &commit, "brand": &brand,
+	fields := map[string]any{
+		"schemaVersion": &schema, "buildId": &id, "commit": &commit,
 		"version": &ver, "scriptsSha256": &checksum, "files": &files,
-	}) || schema != 1 || id != b.id || brand == "" || ver != b.version ||
-		!revision.MatchString(commit) || len(files) != 1 || files[0].file != b.file {
-		return ""
 	}
-	e := files[0]
-	encoded, _ := json.Marshal([]any{id, commit, brand, ver, [][2]string{{e.file, e.sha}}})
+	web := b.product == "webclient"
+	if web {
+		fields["buildSha256"] = &buildSHA
+	}
+	if !object(r.read(dir+"manifest.json", maxMetadata), fields) || schema != 1 || id != b.id ||
+		!revision.MatchString(commit) || len(files) == 0 || len(files) > 4096 {
+		return nil
+	}
+	if web {
+		if strings.TrimPrefix(ver, "v") != b.version ||
+			!r.webBuild(dir, buildSHA, id, ver, commit) {
+			return nil
+		}
+	} else if ver != b.version {
+		return nil
+	}
+
+	result := make(map[string]string, len(files))
+	scripts := make([][2]string, 0, len(files))
+	for _, e := range files {
+		if _, duplicate := result[e.file]; duplicate || (web && !webpack.MatchString(e.file)) ||
+			(!web && !script.MatchString(e.file)) {
+			return nil
+		}
+		result[e.file] = e.mapSHA
+		scripts = append(scripts, [2]string{e.file, e.sha})
+	}
+	// scripts/lib/release-maps.mjs sorts pairs as JS strings ("file,sha256").
+	slices.SortFunc(scripts, func(a, b [2]string) int { return strings.Compare(a[0]+",", b[0]+",") })
+	encoded, _ := json.Marshal([]any{id, commit, ver, scripts})
 	if digest(encoded) != checksum {
-		return ""
+		return nil
 	}
-	return e.mapSHA
+	return result
 }
