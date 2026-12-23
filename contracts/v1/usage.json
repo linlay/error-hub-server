@@ -1,0 +1,23 @@
+{
+  "day": "2026-12-22",
+  "deploymentMode": "desktop_bundled",
+  "version": "0.6.0",
+  "os": "darwin",
+  "launches": 3,
+  "durationBucket": "30m-2h",
+  "modules": {
+    "work-panel": 12,
+    "browser-use": 4,
+    "kanban": 2
+  },
+  "tools": {
+    "shell": { "ok": 15, "fail": 1, "latency": { "<1s": 10, "1-5s": 4, "5-30s": 2 } },
+    "file": { "ok": 28, "fail": 0 },
+    "mcp": { "ok": 6, "fail": 0 }
+  },
+  "funnel": {
+    "check-update": { "ok": 2, "fail": 0 },
+    "download": { "ok": 1, "fail": 0 },
+    "apply-update": { "ok": 1, "fail": 0 }
+  }
+}

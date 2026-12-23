@@ -1,7 +1,7 @@
 SHELL := /bin/sh
 WEB := ../error-hub-website
-BIN := bin/error-hub
-.PHONY: build frontend backend test smoke run check
+BIN := bin/zenmind-telemetry
+.PHONY: build frontend backend test smoke run check release
 
 build: backend
 
@@ -15,6 +15,7 @@ frontend: $(WEB)/node_modules/.error-hub-deps
 backend: frontend
 	mkdir -p bin
 	go build -trimpath -tags embed_ui -o $(BIN) ./cmd/error-hub
+	ln -sf zenmind-telemetry bin/error-hub
 
 test:
 	go test -race ./... && go vet ./...
@@ -23,6 +24,9 @@ smoke: build
 	cd $(WEB) && npm test
 
 check: test smoke
+
+release: frontend
+	bash deploy/package.sh
 
 run: build
 	./$(BIN)

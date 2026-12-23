@@ -14,8 +14,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/linlay/error-hub-server/internal/desktoperrors"
-	"github.com/linlay/error-hub-server/internal/errormaps"
+	"github.com/linlay/error-hub-server/internal/modules/errors/desktoperrors"
+	"github.com/linlay/error-hub-server/internal/modules/errors/errormaps"
 )
 
 // The global budget bounds the number of keys even with many spoofed sources.
@@ -28,7 +28,7 @@ type reportLimiter struct {
 	total  int
 }
 
-func (l *reportLimiter) allow(address string, now time.Time) bool {
+func (l *reportLimiter) allow(address string, now time.Time, perProject, perSource int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.counts == nil || now.Sub(l.start) >= time.Minute {
@@ -38,7 +38,7 @@ func (l *reportLimiter) allow(address string, now time.Time) bool {
 		l.total = 0
 	}
 	key := maphash.String(l.seed, address)
-	if l.total >= 600 || l.counts[key] >= 60 {
+	if l.total >= perProject || l.counts[key] >= perSource {
 		return false
 	}
 	l.total++
@@ -67,7 +67,7 @@ func desktopErrorsFailure(w http.ResponseWriter, err error) {
 
 func desktopBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if len(r.Header.Values("Content-Type")) != 1 || err != nil || media != "application/json" || r.Header.Get("Content-Encoding") != "" {
+	if err != nil || media != "application/json" || r.Header.Get("Content-Encoding") != "" {
 		writeError(w, 415, "An uncompressed JSON object is required.")
 		return nil, false
 	}
@@ -84,7 +84,7 @@ func desktopBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, b
 	return data, true
 }
 
-func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, admin bool) {
+func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, client, admin bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodPut {
 		if err := http.NewCrossOriginProtection().Check(r); err != nil {
@@ -106,7 +106,7 @@ func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, adm
 	}
 	id := chi.URLParam(r, "id")
 	accounts := chi.RouteContext(r.Context()).RoutePattern() == "/admin/issues/{id}/accounts"
-	if (accounts || q.Has("accountRef")) && !admin {
+	if (accounts || q.Has("accountRef")) && (!admin || !client) {
 		writeError(w, 403, "Account access denied")
 		return
 	}
@@ -126,8 +126,9 @@ func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, adm
 		response, err = s.desktopErrors.List(r.Context(), q, s.reportNow())
 	default:
 		var detail *desktoperrors.Detail
-		detail, err = s.desktopErrors.Detail(r.Context(), id, q, s.reportNow(), admin)
+		detail, err = s.desktopErrors.Detail(r.Context(), id, q, s.reportNow(), admin && client)
 		if err == nil {
+
 			response = s.adminErrorDetail(r.Context(), detail)
 		}
 	}
@@ -150,7 +151,7 @@ type adminErrorEvent struct {
 }
 
 func (s *Gateway) adminErrorDetail(ctx context.Context, detail *desktoperrors.Detail) any {
-	if s.mobileMaps == nil {
+	if s.resolveErrorFrames == nil {
 		return detail
 	}
 	// Resolve the whole page once, after the read transaction has closed.
@@ -159,15 +160,15 @@ func (s *Gateway) adminErrorDetail(ctx context.Context, detail *desktoperrors.De
 		for _, frame := range event.Frames {
 			frames = append(frames, errormaps.Frame{
 				Version: event.Version, BuildID: event.BuildID,
-				Process: event.Process, OS: event.OS,
-				File: frame.File, Line: frame.Line, Column: frame.Column,
+				Process: event.Process,
+				File:    frame.File, Line: frame.Line, Column: frame.Column,
 			})
 		}
 	}
 	if len(frames) == 0 {
 		return detail
 	}
-	locations := s.mobileMaps.Resolve(ctx, frames)
+	locations := s.resolveErrorFrames(ctx, frames)
 	if len(locations) != len(frames) {
 		return detail
 	}
@@ -186,6 +187,9 @@ func (s *Gateway) adminErrorDetail(ctx context.Context, detail *desktoperrors.De
 }
 
 func (s *Gateway) allowReport(w http.ResponseWriter, r *http.Request) bool {
+	return s.allowIntake(w, r, &s.reportLimit, 600, 60)
+}
+func (s *Gateway) allowIntake(w http.ResponseWriter, r *http.Request, limiter *reportLimiter, perProject, perSource int) bool {
 	// Trust only the configured last hop.
 	peer, _ := netip.ParseAddrPort(r.RemoteAddr)
 	address := peer.Addr().Unmap()
@@ -198,7 +202,7 @@ func (s *Gateway) allowReport(w http.ResponseWriter, r *http.Request) bool {
 		}
 	}
 	now := s.reportNow()
-	if !s.reportLimit.allow(address.String(), now) {
+	if !limiter.allow(address.String(), now, perProject, perSource) {
 		w.Header().Set("Retry-After", "60")
 		writeError(w, 429, "Too many reports.")
 		return false

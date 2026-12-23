@@ -1,7 +1,7 @@
 # 放在专用 HTTPS server 块中。仅允许管理网段访问控制台。
 # 示例适用于 Nginx 直接连接客户端，后端监听宿主机 127.0.0.1:8188。
 # 后端配置 COOKIE_SECURE=true，TRUSTED_PROXIES=127.0.0.1/32。
-# 将 ERROR_HUB_ALLOWED_HOSTS 设为入口实际 Host，例如 errors.example.org，非默认端口需包含端口。
+# 设置 TELEMETRY_ALLOWED_HOSTS 为实际外部 Host，含客户端显式指定的端口。
 # 容器部署请根据实际最后一跳调整可信地址。
 proxy_set_header Host $http_host;
 proxy_set_header X-Real-IP $remote_addr;
@@ -12,6 +12,18 @@ access_log off;
 location = /api/v1/events {
     client_max_body_size 32k;
     client_body_buffer_size 32k;
+    proxy_pass http://127.0.0.1:8188;
+}
+
+location ~ ^/api/v1/(profile|usage|rollout)$ {
+    client_max_body_size 4k;
+    client_body_buffer_size 4k;
+    proxy_pass http://127.0.0.1:8188;
+}
+
+location = /api/v1/feedback {
+    client_max_body_size 16k;
+    client_body_buffer_size 16k;
     proxy_pass http://127.0.0.1:8188;
 }
 

@@ -1,9 +1,10 @@
-// Package gateway serves the Error Hub console and project-scoped collectors.
+// Package gateway serves the ZenMind Telemetry console and project-scoped collectors.
 package gateway
 
 import (
 	"context"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -21,38 +22,47 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/linlay/error-hub-server/internal/desktoperrors"
-	"github.com/linlay/error-hub-server/internal/errormaps"
-	"github.com/linlay/error-hub-server/internal/store/schema"
+	"github.com/linlay/error-hub-server/internal/modules/errors/desktoperrors"
+	"github.com/linlay/error-hub-server/internal/modules/errors/errormaps"
+	"github.com/linlay/error-hub-server/internal/modules/rollout"
+	"github.com/linlay/error-hub-server/internal/store"
 )
 
 type Config struct {
-	Dir, MapsDir, InitialPassword string
-	Proxies, AllowedHosts         []string
-	Secure                        bool
-	UI                            fs.FS
+	AllowedHosts                              []string
+	Dir, MapsDir, InitialPassword, SigningKey string
+	ProjectsFile                              string
+	Proxies                                   []string
+	Secure                                    bool
+	UI                                        fs.FS
+	SSOIssuer, SSOAudience                    string
+	SSOPublicKey                              *rsa.PublicKey
 }
 type Gateway struct {
-	desktopErrors *desktoperrors.Store
-	reportLimit   reportLimiter
-	reportNow     func() time.Time
-	proxies       []string
-	mobileMaps    *errormaps.Resolver
+	desktopErrors                                                      *desktoperrors.Store
+	reportLimit, profileLimit, feedbackLimit, usageLimit, rolloutLimit reportLimiter
+	reportNow                                                          func() time.Time
+	proxies                                                            []string
+	resolveErrorFrames                                                 func(context.Context, []errormaps.Frame) []errormaps.Location
 }
-
 type Project struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Environment  string `json:"environment"`
+	Kind         string `json:"kind"`
+	Enabled      bool   `json:"enabled"`
+	TokenPending bool   `json:"tokenPending,omitempty"`
 
+	digest  []byte
 	gateway *Gateway
 }
 type Hub struct {
-	cfg      Config
-	db       *sql.DB
-	mu       sync.RWMutex
-	projects map[string]Project
+	cfg        Config
+	db, reader *sql.DB
+	mu         sync.RWMutex
+	projects   map[string]Project
 
+	rollout    *rollout.Manager
 	loginLimit loginLimiter
 }
 
@@ -68,42 +78,49 @@ func Open(cfg Config) (*Hub, error) {
 	if cfg.Dir == "" {
 		return nil, errors.New("data directory required")
 	}
-	if err := os.MkdirAll(cfg.Dir, 0700); err != nil {
-		return nil, err
-	}
-	db, err := sql.Open("sqlite", filepath.Join(cfg.Dir, "catalog.sqlite"))
+	projects, err := readProjects(cfg.ProjectsFile)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
-	h := &Hub{db: db, cfg: cfg, projects: map[string]Project{}}
+	if err := os.MkdirAll(cfg.Dir, 0700); err != nil {
+		return nil, err
+	}
+	db, reader, err := store.OpenCatalog(filepath.Join(cfg.Dir, "catalog.sqlite"))
+	if err != nil {
+		return nil, err
+	}
+	h := &Hub{db: db, reader: reader, cfg: cfg, projects: map[string]Project{}}
 	h.cfg.InitialPassword = ""
+	h.rollout, err = rollout.New(cfg.SigningKey, reader)
+	if err != nil {
+		h.Close()
+		return nil, err
+	}
 
-	if err := h.init(cfg.InitialPassword); err != nil {
+	if err := h.init(cfg.InitialPassword, projects); err != nil {
 		h.Close()
 		return nil, err
 	}
 	return h, nil
 }
-func (h *Hub) init(password string) error {
-	_, err := h.db.Exec(`PRAGMA busy_timeout=5000;
- CREATE TABLE IF NOT EXISTS accounts(username TEXT PRIMARY KEY, password BLOB NOT NULL, project TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS sessions(digest BLOB PRIMARY KEY, username TEXT NOT NULL, expires INTEGER NOT NULL);
-` + schema.Projects)
-	if err != nil {
+func (h *Hub) init(password string, projects []projectSpec) error {
+	if err := store.CleanCatalog(context.Background(), h.db, time.Now()); err != nil {
 		return err
 	}
-	if err = h.bootstrap(password); err != nil {
+	if err := h.bootstrap(password); err != nil {
 		return err
 	}
-	rows, err := h.db.Query("SELECT id,enabled FROM projects")
+	if err := h.ensureProjects(projects); err != nil {
+		return err
+	}
+	rows, err := h.db.Query("SELECT id,name,environment,kind,enabled,token_hash FROM projects")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var p Project
-		if err = rows.Scan(&p.ID, &p.Enabled); err != nil {
+		if err = rows.Scan(&p.ID, &p.Name, &p.Environment, &p.Kind, &p.Enabled, &p.digest); err != nil {
 			return err
 		}
 		if err = h.attach(&p); err != nil {
@@ -114,20 +131,23 @@ func (h *Hub) init(password string) error {
 	return rows.Err()
 }
 func (h *Hub) attach(p *Project) error {
-	p.Name = p.ID
-	source := desktoperrors.Source(p.ID)
-	if !source.DesktopSource() && source != desktoperrors.Mobile {
+	if p.Kind != "client" && p.Kind != "service" {
+		return errors.New("invalid project kind")
+	}
+	named := p.Kind == "client" && p.Environment == "" && fixedClient(p.Name)
+	if id, err := hex.DecodeString(p.ID); (!named || p.ID != p.Name) && (err != nil || len(id) != 16) {
 		return errors.New("invalid project id")
 	}
-	s, err := desktoperrors.OpenProject(context.Background(), filepath.Join(h.cfg.Dir, p.ID+".sqlite"), source)
+	s, err := desktoperrors.OpenProject(context.Background(), filepath.Join(h.cfg.Dir, p.ID+".sqlite"), p.Kind == "service")
 	if err != nil {
 		return err
 	}
 	g := &Gateway{desktopErrors: s, proxies: h.cfg.Proxies, reportNow: time.Now}
-	if source == desktoperrors.Mobile && h.cfg.MapsDir != "" {
-		g.mobileMaps = errormaps.New(h.cfg.MapsDir)
+	if p.Kind == "client" && h.cfg.MapsDir != "" {
+		g.resolveErrorFrames = errormaps.New(filepath.Join(h.cfg.MapsDir, p.ID)).Resolve
 	}
 	p.gateway = g
+	p.TokenPending = p.Kind == "service" && len(p.digest) == 0
 	return nil
 }
 func (h *Hub) Close() {
@@ -136,6 +156,7 @@ func (h *Hub) Close() {
 	for _, p := range h.projects {
 		p.gateway.desktopErrors.Close()
 	}
+	h.reader.Close()
 	h.db.Close()
 }
 func (h *Hub) Clean(ctx context.Context, now time.Time) error {
@@ -150,8 +171,7 @@ func (h *Hub) Clean(ctx context.Context, now time.Time) error {
 			return err
 		}
 	}
-	_, err := h.db.ExecContext(ctx, "DELETE FROM sessions WHERE expires<=?", now.Unix())
-	return err
+	return store.CleanCatalog(ctx, h.db, now)
 }
 func random(n int) string  { b := make([]byte, n); _, _ = rand.Read(b); return hex.EncodeToString(b) }
 func hash(s string) []byte { v := sha256.Sum256([]byte(s)); return v[:] }
@@ -185,6 +205,10 @@ func (h *Hub) Handler() http.Handler {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Referrer-Policy", "no-referrer")
 			w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'")
+			if strings.HasPrefix(r.URL.Path, "/api/v1/") && !h.allowsCollectorHost(r.Host) {
+				writeError(w, http.StatusForbidden, "Host not allowed")
+				return
+			}
 			if (r.URL.Path == "/admin" || strings.HasPrefix(r.URL.Path, "/admin/")) && cross.Check(r) != nil {
 				writeError(w, 403, "Same origin required")
 				return
@@ -200,6 +224,10 @@ func (h *Hub) Handler() http.Handler {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	})
 	r.Post("/api/v1/events", h.collect)
+	r.Post("/api/v1/profile", h.collectProfile)
+	r.Post("/api/v1/usage", h.collectUsage)
+	r.Post("/api/v1/rollout", h.pullRollout)
+	r.Post("/api/v1/feedback", h.collectFeedback)
 	r.Post("/admin/auth/login", h.login)
 	r.Group(func(r chi.Router) {
 		r.Use(h.auth)
@@ -207,6 +235,19 @@ func (h *Hub) Handler() http.Handler {
 		r.Post("/admin/auth/logout", h.logout)
 		r.Put("/admin/auth/password", h.password)
 		r.Get("/admin/projects", h.listProjects)
+		r.Get("/admin/audit", h.audit)
+		r.Get("/admin/overview", h.overview)
+		r.Get("/admin/rollout/{view}", h.manageRollout)
+		r.Put("/admin/rollout/{view}", h.manageRollout)
+		r.Delete("/admin/rollout/{view}", h.manageRollout)
+		r.Post("/admin/rollout/{view}", h.manageRollout)
+		r.Get("/admin/profiles/{view}", h.profiles)
+		r.Get("/admin/usage/{view}", h.usage)
+		r.Get("/admin/feedback", h.feedback)
+		r.Get("/admin/feedback/{id}", h.feedback)
+		r.Get("/admin/feedback/{id}/history", h.feedback)
+		r.Put("/admin/feedback/{id}", h.feedback)
+		r.Post("/admin/projects", h.createProject)
 		r.Put("/admin/projects/{project}", h.updateProject)
 		r.Get("/admin/users", h.accounts)
 		r.Post("/admin/users", h.accounts)
@@ -232,14 +273,22 @@ func (h *Hub) lookup(id string) (Project, bool) {
 	p, ok := h.projects[id]
 	return p, ok
 }
-func (h *Hub) issues(w http.ResponseWriter, r *http.Request) {
+func (h *Hub) permittedProject(w http.ResponseWriter, r *http.Request) (Project, bool) {
 	id := r.Header.Get("X-Project-ID")
 	p, ok := h.lookup(id)
 	u := current(r)
 	if len(r.Header.Values("X-Project-ID")) != 1 || !ok || u.Project != "" && u.Project != p.ID {
 		writeError(w, 403, "Project access denied")
+		return Project{}, false
+	}
+	return p, true
+}
+func (h *Hub) issues(w http.ResponseWriter, r *http.Request) {
+	p, ok := h.permittedProject(w, r)
+	if !ok {
 		return
 	}
+	u := current(r)
 	if r.Method != http.MethodGet && u.Project != "" {
 		writeError(w, 403, "Read only")
 		return
@@ -249,6 +298,10 @@ func (h *Hub) issues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
+		if p.Kind != "client" {
+			writeError(w, 403, "Account access denied")
+			return
+		}
 		var in struct {
 			Search string `json:"search"`
 		}
@@ -278,5 +331,5 @@ func (h *Hub) issues(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, v)
 		return
 	}
-	g.adminDesktopErrors(w, r, u.Project == "")
+	g.adminDesktopErrors(w, r, p.Kind == "client", u.Project == "")
 }

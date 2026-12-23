@@ -1,0 +1,15 @@
+{
+  "key": "new-work-panel",
+  "description": "新版工作台",
+  "enabled": true,
+  "rules": [
+    {
+      "channel": "beta",
+      "deploymentMode": "desktop_bundled",
+      "os": "darwin",
+      "minVersion": "0.6.0",
+      "percent": 20
+    },
+    { "channel": "internal", "subjects": ["tester-001"], "percent": 100 }
+  ]
+}

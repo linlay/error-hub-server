@@ -15,15 +15,15 @@ import (
 )
 
 type localClient struct {
-	t       *testing.T
-	h       http.Handler
-	session *http.Cookie
-	project string
+	t              *testing.T
+	h              http.Handler
+	session        *http.Cookie
+	project, token string
 }
 
 func (c *localClient) call(method, url, body string, want int) string {
 	c.t.Helper()
-	r := httptest.NewRequest(method, "https://hub.example"+url, strings.NewReader(body))
+	r := httptest.NewRequest(method, "https://localhost"+url, strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	if c.session != nil {
 		r.AddCookie(c.session)
@@ -31,8 +31,11 @@ func (c *localClient) call(method, url, body string, want int) string {
 	if c.project != "" {
 		r.Header.Set("X-Project-ID", c.project)
 		if url == collectPath {
-			r.Header.Set("X-Device-ID", strings.Repeat("a", 32))
+			r.Header.Set("X-Instance-ID", strings.Repeat("a", 32))
 		}
+	}
+	if c.token != "" {
+		r.Header.Set("Authorization", "Bearer "+c.token)
 	}
 	w := httptest.NewRecorder()
 	c.h.ServeHTTP(w, r)
@@ -46,6 +49,20 @@ func (c *localClient) call(method, url, body string, want int) string {
 		c.session = cookie
 	}
 	return w.Body.String()
+}
+
+type connection struct {
+	Project Project
+	Token   string
+}
+
+func parseConnection(t *testing.T, body string) connection {
+	t.Helper()
+	var result connection
+	if err := json.Unmarshal([]byte(body), &result); err != nil || result.Project.ID == "" || !strings.HasPrefix(result.Token, "ehs_") {
+		t.Fatal("invalid response")
+	}
+	return result
 }
 
 func TestPasswordLimits(t *testing.T) {
@@ -89,7 +106,7 @@ func TestPasswordChangeFromLegacyAccount(t *testing.T) {
 
 func TestHubFullLifecycle(t *testing.T) {
 	dir := t.TempDir()
-	cfg := Config{Dir: dir, Secure: true, AllowedHosts: []string{"hub.example"}}
+	cfg := Config{Dir: dir, Secure: true}
 	hub, err := Open(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -112,54 +129,78 @@ func TestHubFullLifecycle(t *testing.T) {
 	login := fmt.Sprintf(`{"username":"admin","password":"%s"}`, strings.TrimSpace(string(initial)))
 	admin.call("GET", "/admin/projects", "", 401)
 	admin.call("POST", "/admin/auth/login", login, 200)
-	var projects []Project
-	if json.Unmarshal([]byte(admin.call("GET", "/admin/projects", "", 200)), &projects) != nil || len(projects) != 4 {
-		t.Fatal(projects)
+	create := func(env string) connection {
+		body := fmt.Sprintf(`{"name":"gateway","environment":"%s","kind":"service"}`, env)
+		c := parseConnection(t, admin.call("POST", "/admin/projects", body, 201))
+		admin.call("POST", "/admin/projects", body, 409)
+		return c
 	}
-	for _, p := range projects {
-		if p.Name != p.ID || !p.Enabled {
-			t.Fatal(p)
+	prod, dev := create("production"), create("development")
+	for _, c := range []connection{prod, dev} {
+		if strings.Contains(admin.call("GET", "/admin/projects", "", 200), c.Token) {
+			t.Fatal("token re-exposed")
 		}
 	}
-	admin.call("POST", "/admin/projects", "{}", 405)
-	svc := localClient{t: t, h: admin.h, project: "desktop"}
-	body := strings.Replace(sampleReport, "1797060720000", fmt.Sprint(time.Now().UnixMilli()), 1)
-	const events = collectPath
+	svc := localClient{t: t, h: admin.h, project: prod.Project.ID}
+	body := fmt.Sprintf(`{"eventId":"%032x","occurredAt":%d,"app":{"version":"v7-rc1","buildId":"unknown"},"runtime":{"host":"server","process":"service","os":"linux","arch":"amd64"},"error":{"severity":"fatal","module":"gateway","action":"execute","type":"IOError","code":"READ_ERROR","message":"Bearer private_example","frames":[{"file":"internal/worker.go","line":20,"column":3}]},"breadcrumbs":[]}`, 12, time.Now().UnixMilli())
+	const events = "/api/v1/events"
+	svc.call("POST", events, body, 401)
+	svc.token = dev.Token
+	svc.call("POST", events, body, 401)
+	svc.token = prod.Token
+	svc.call("POST", events, strings.Replace(body, `"server"`, `"desktop"`, 1), 400)
+	svc.call("POST", events, strings.Replace(body, `"os"`, `"platform"`, 1), 400)
+	svc.call("POST", events, strings.Replace(body, `"eventId"`, `"instanceId":"fake","eventId"`, 1), 400)
+	svc.call("POST", events, strings.Replace(body, "worker.go", "../worker.go", 1), 400)
 	svc.call("POST", events, body, 204)
 	svc.call("POST", events, body, 204)
-	admin.project = "desktop"
+	svc.call("GET", "/admin/projects", "", 401)
+	admin.project = prod.Project.ID
 	var page struct {
 		Items   []struct{ ID string }
 		Summary struct{ Events int }
 	}
-	if err := json.Unmarshal([]byte(admin.call("GET", "/admin/issues?version=0.5.83&os=win32&module=updates", "", 200)), &page); err != nil || page.Summary.Events != 1 || len(page.Items) != 1 {
-		t.Fatal("event deduplication or filters failed")
+	if err := json.Unmarshal([]byte(admin.call("GET", "/admin/issues?version=v7-rc1&os=linux&module=gateway", "", 200)), &page); err != nil || page.Summary.Events != 1 || len(page.Items) != 1 {
+		t.Fatal("service deduplication or filters failed")
 	}
 	issue := "/admin/issues/" + page.Items[0].ID
-	if !strings.Contains(admin.call("GET", "/admin/stats/daily", "", 200), `"total":1,"fatal":0`) {
+	detail := admin.call("GET", issue, "", 200)
+	if strings.Contains(detail, "private_example") || !strings.Contains(detail, "[redacted]") || !strings.Contains(detail, "worker.go") {
+		t.Fatal("unexpected service detail")
+	}
+	if !strings.Contains(admin.call("GET", "/admin/stats/daily", "", 200), `"total":1,"fatal":1`) {
 		t.Fatal("bad trend")
 	}
-	admin.project = "mobile"
+	admin.project = dev.Project.ID
 	admin.call("GET", issue, "", 404)
 	if !strings.Contains(admin.call("GET", "/admin/issues", "", 200), `"total":0`) {
 		t.Fatal("project leakage")
 	}
-	path = "/admin/projects/desktop"
+	svc.project = dev.Project.ID
+	svc.token = dev.Token
+	svc.call("POST", events, body, 204)
+	svc.project = prod.Project.ID
+	svc.token = prod.Token
+	path = "/admin/projects/" + prod.Project.ID
+	rotated := parseConnection(t, admin.call("PUT", path, `{"rotate":true}`, 200))
+	svc.call("POST", events, body, 401)
+	svc.token = rotated.Token
+	svc.call("POST", events, body, 204)
 	admin.call("PUT", path, `{"enabled":false}`, 200)
 	svc.call("POST", events, body, 404)
 	admin.call("PUT", path, `{"enabled":true}`, 200)
-	admin.call("POST", "/admin/users", fmt.Sprintf(`{"username":"reader","project":"%s","password":"reader-for-tests"}`, "desktop"), 204)
-	read := localClient{t: t, h: admin.h, project: "desktop"}
+	admin.call("POST", "/admin/users", fmt.Sprintf(`{"username":"reader","project":"%s","password":"reader-for-tests"}`, prod.Project.ID), 204)
+	read := localClient{t: t, h: admin.h, project: prod.Project.ID}
 	read.call("POST", "/admin/auth/login", `{"username":"reader","password":"reader-for-tests"}`, 200)
 	read.call("GET", issue, "", 200)
 	read.call("PUT", issue, `{"status":"resolved"}`, 403)
-	read.call("PUT", path, "{}", 403)
+	read.call("POST", "/admin/projects", "{}", 403)
 	read.call("GET", "/admin/users", "", 403)
-	read.project = "mobile"
+	read.project = dev.Project.ID
 	read.call("GET", issue, "", 403)
 	read.call("GET", issue+"/history", "", 403)
 	read.call("GET", "/admin/stats/daily", "", 403)
-	if strings.Contains(read.call("GET", "/admin/projects", "", 200), "mobile") {
+	if strings.Contains(read.call("GET", "/admin/projects", "", 200), dev.Project.ID) {
 		t.Fatal("other project visible")
 	}
 	admin.call("DELETE", "/admin/users/reader", "", 204)
@@ -177,7 +218,7 @@ func TestHubFullLifecycle(t *testing.T) {
 	svc.h = admin.h
 	admin.call("POST", "/admin/auth/login", login, 401)
 	admin.call("POST", "/admin/auth/login", `{"username":"admin","password":"second-password"}`, 200)
-	admin.project = "desktop"
+	admin.project = prod.Project.ID
 	admin.call("GET", issue, "", 200)
 	svc.call("POST", events, body, 204)
 }

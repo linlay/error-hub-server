@@ -8,10 +8,11 @@ CREATE TABLE IF NOT EXISTS desktop_error_issue (
 	resolved_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS report_account (
- ref TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE, username TEXT NOT NULL, named_at INTEGER NOT NULL
+ ref TEXT PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL, name TEXT NOT NULL,
+ UNIQUE(issuer,subject)
 );
 CREATE TABLE IF NOT EXISTS desktop_error_event (
- account_ref TEXT REFERENCES report_account(ref), username TEXT NOT NULL DEFAULT '',
+ account_ref TEXT REFERENCES report_account(ref),
 	event_id TEXT PRIMARY KEY,
 	issue_id TEXT NOT NULL REFERENCES desktop_error_issue(id),
 	device_hash BLOB NOT NULL,
@@ -40,5 +41,5 @@ CREATE TABLE IF NOT EXISTS issue_history (
 );
 CREATE INDEX IF NOT EXISTS history_by_issue ON issue_history(issue_id,seq);
 CREATE TABLE IF NOT EXISTS daily (
-  day TEXT PRIMARY KEY, total INTEGER NOT NULL, fatal INTEGER NOT NULL, associated INTEGER NOT NULL, associated_fatal INTEGER NOT NULL
+  day TEXT PRIMARY KEY, total INTEGER NOT NULL, fatal INTEGER NOT NULL, authenticated INTEGER NOT NULL, authenticated_fatal INTEGER NOT NULL
 );

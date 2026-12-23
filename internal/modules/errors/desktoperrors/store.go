@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -21,12 +22,12 @@ const (
 var ErrNotFound = errors.New("desktop error not found")
 
 type Store struct {
-	db     *sql.DB
-	source Source
+	db      *sql.DB
+	service bool
 }
 
-func Open(ctx context.Context, path string) (*Store, error) { return OpenProject(ctx, path, Desktop) }
-func OpenProject(ctx context.Context, path string, source Source) (*Store, error) {
+func Open(ctx context.Context, path string) (*Store, error) { return OpenProject(ctx, path, false) }
+func OpenProject(ctx context.Context, path string, service bool) (*Store, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return nil, errors.New("desktop error database path required")
@@ -36,7 +37,7 @@ func OpenProject(ctx context.Context, path string, source Source) (*Store, error
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, source: source}
+	s := &Store{db: db, service: service}
 	if err := s.init(ctx); err != nil {
 		db.Close()
 		return nil, err
@@ -53,6 +54,12 @@ func (s *Store) init(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// CREATE TABLE IF NOT EXISTS cannot upgrade a different account layout.
+	// Check before expiry or intake can touch an incompatible event store.
+	if _, err = s.db.ExecContext(ctx, `SELECT a.issuer,a.subject,a.name,e.account_ref,d.authenticated,d.authenticated_fatal
+ FROM report_account a,desktop_error_event e,daily d LIMIT 0`); err != nil {
+		return fmt.Errorf("incompatible event schema: %w", err)
+	}
 	return s.expire(ctx, time.Now())
 }
 
@@ -62,8 +69,19 @@ func (s *Store) expire(ctx context.Context, now time.Time) error {
 	return err
 }
 
-func (s *Store) Record(ctx context.Context, data *Envelope, instance string, now time.Time) error {
-	r, err := decodeReport(data, instance, s.source, now)
+func (s *Store) RecordClient(ctx context.Context, data []byte, project, device string, account *Account, now time.Time) error {
+	if s.service {
+		return ErrInvalid
+	}
+	r, err := decodeClient(data, project, device, account, now)
+	if err != nil {
+		return err
+	}
+	return s.save(ctx, r, now)
+}
+
+func (s *Store) Record(ctx context.Context, data []byte, instance string, account *Account, now time.Time) error {
+	r, err := decodeReport(data, instance, s.service, account, now)
 	if err != nil {
 		return err
 	}
@@ -79,7 +97,7 @@ func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
 		return err
 	}
 
-	id := r.issueID(s.source)
+	id := r.issueID()
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -102,29 +120,24 @@ func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
 		}
 	}
 	var ref *string
-	var username string
 	if account != nil {
-		username = account.Username
 		var key string
-		var namedAt int64
-		if username != "" {
-			namedAt = r.OccurredAt
-		}
-		err = tx.QueryRowContext(ctx, `INSERT INTO report_account(ref,user_id,username,named_at)
- VALUES(lower(hex(randomblob(16))),?,?,?)
- ON CONFLICT(user_id) DO UPDATE SET
- username=CASE WHEN excluded.named_at>=named_at THEN excluded.username ELSE username END,
- named_at=max(named_at,excluded.named_at) RETURNING ref`, account.UserID, username, namedAt).Scan(&key)
+		err = tx.QueryRowContext(ctx, `INSERT INTO report_account(ref,issuer,subject,name) VALUES(lower(hex(randomblob(16))),?,?,?)
+ ON CONFLICT(issuer,subject) DO UPDATE SET name=excluded.name RETURNING ref`, account.Issuer, account.Subject, account.Name).Scan(&key)
 		if err != nil {
 			return err
 		}
 		ref = &key
+		// Named clients share one installation ID across all three sources.
+		if r.Host != "" {
+			r.DeviceID = key + ":" + r.DeviceID
+		}
 	}
 	device := sha256.Sum256([]byte(r.DeviceID))
 	result, err := tx.ExecContext(ctx, `
- INSERT INTO desktop_error_event(event_id, issue_id, device_hash, occurred_at, version, os, severity, detail, account_ref, username)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING`,
-		r.EventID, id, device[:], r.OccurredAt, r.Version, r.OS, r.Severity, string(detail), ref, username)
+ INSERT INTO desktop_error_event(event_id, issue_id, device_hash, occurred_at, version, os, severity, detail, account_ref)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(event_id) DO NOTHING`,
+		r.EventID, id, device[:], r.OccurredAt, r.Version, r.OS, r.Severity, string(detail), ref)
 	if err != nil {
 		return err
 	}
@@ -132,11 +145,11 @@ func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
 		// A duplicate may claim a different issue. Roll back even that new issue.
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO daily(day,total,fatal,associated,associated_fatal)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO daily(day,total,fatal,authenticated,authenticated_fatal)
  VALUES(date(?/1000,'unixepoch'),1,?,?,?) ON CONFLICT(day) DO UPDATE SET
  total=total+1, fatal=fatal+excluded.fatal,
- associated=associated+excluded.associated,
- associated_fatal=associated_fatal+excluded.associated_fatal`,
+ authenticated=authenticated+excluded.authenticated,
+ authenticated_fatal=authenticated_fatal+excluded.authenticated_fatal`,
 		r.OccurredAt, r.Severity == "fatal", account != nil, account != nil && r.Severity == "fatal"); err != nil {
 		return err
 	}
@@ -209,4 +222,16 @@ func (s *Store) ChangeStatus(ctx context.Context, id string, data []byte, now ti
 		}
 	}
 	return status, tx.Commit()
+}
+
+// VersionQuality uses the retained events without changing the project schema.
+func (s *Store) VersionQuality(ctx context.Context, version string, since time.Time) (total, fatal int, err error) {
+	err = s.db.QueryRowContext(ctx, "SELECT count(*),count(*) FILTER (WHERE severity='fatal') FROM desktop_error_event WHERE version=? AND occurred_at>=?", version, since.UnixMilli()).Scan(&total, &fatal)
+	return
+}
+
+func (s *Store) OpenFatal(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, "SELECT count(DISTINCT e.issue_id) FROM desktop_error_event e JOIN desktop_error_issue i ON e.issue_id=i.id WHERE e.severity='fatal' AND i.status!='resolved'").Scan(&n)
+	return n, err
 }

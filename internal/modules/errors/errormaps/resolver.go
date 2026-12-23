@@ -1,4 +1,4 @@
-// Package errormaps resolves Hermes bytecode offsets for authenticated detail reads.
+// Package errormaps resolves packaged JS frames for authenticated detail reads.
 // It has no dependency on the report receiver, database or HTTP handlers.
 package errormaps
 
@@ -17,15 +17,18 @@ const (
 )
 
 var (
-	uuid    = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`)
-	version = regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`)
+	uuid     = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`)
+	version  = regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`)
+	electron = regexp.MustCompile(`^dist-electron/(main|preload)/([\w-]+/)*[\w-][\w.-]*\.[cm]?js$`)
+	asset    = regexp.MustCompile(`^dist-renderer/assets/[\w-][\w.-]{0,200}-[\w-]{8}\.js$`)
+	webpack  = regexp.MustCompile(`^js/(main|[0-9]{1,10})\.[0-9a-f]{8}(\.chunk)?\.js$`)
 )
 
-// Frame is a validated event's identity and a Hermes bytecode offset encoded as line 1, column offset + 1.
+// Frame is a validated event's identity and a one-based JS position.
 type Frame struct {
-	Version, BuildID, Process, OS string
-	File                          string
-	Line, Column                  int32
+	Version, BuildID, Process string
+	File                      string
+	Line, Column              int32
 }
 
 // Location is safe to embed in the admin response. Its zero value means unresolved.
@@ -49,7 +52,29 @@ func New(root string) *Resolver {
 }
 
 type build struct {
-	id, version, file string
+	product, id, version string
+}
+
+func (f Frame) target() (build, string) {
+	if f.Line <= 0 || f.Column <= 0 || len(f.File) > 240 || strings.Contains(f.File, "..") ||
+		!version.MatchString(f.Version) {
+		return build{}, ""
+	}
+	if f.Process == "webclient" {
+		if !uuid.MatchString(f.BuildID) || !webpack.MatchString(f.File) {
+			return build{}, ""
+		}
+		// The embedded program ships independently of the Desktop version.
+		return build{product: "webclient", id: f.BuildID, version: f.Version}, f.File
+	}
+	if !uuid.MatchString(f.BuildID) {
+		return build{}, ""
+	}
+	b := build{"desktop", f.BuildID, f.Version}
+	if electron.MatchString(f.File) || asset.MatchString(f.File) {
+		return b, f.File
+	}
+	return build{}, ""
 }
 
 // Resolve returns results in input order, or nil for more than one detail page.
@@ -69,30 +94,37 @@ func (r *Resolver) Resolve(ctx context.Context, frames []Frame) []Location {
 	default:
 		return out
 	}
-	groups := make(map[build][]position)
-	var order []build
+	type key struct {
+		build
+		file string
+	}
+	groups := make(map[key][]position)
+	var order []key
 	for i, f := range frames {
-		if f.Process != "react-native" || f.Line != 1 || f.Column <= 0 ||
-			!version.MatchString(f.Version) || !uuid.MatchString(f.BuildID) ||
-			(f.OS != "ios" && f.OS != "android") || f.File != "mobile/"+f.OS+".hbc" {
+		b, file := f.target()
+		if file == "" {
 			continue
 		}
-		k := build{f.BuildID, f.Version, f.File}
+		k := key{b, file}
 		if _, exists := groups[k]; !exists {
 			if len(order) == maxFiles {
 				continue
 			}
 			order = append(order, k)
 		}
-		groups[k] = append(groups[k], position{f.Column - 1, i})
+		groups[k] = append(groups[k], position{f.Line - 1, f.Column - 1, i})
 	}
 	archive := reader{root: r.root, remaining: maxBytes}
+	manifests := make(map[build]map[string]string)
 	for _, k := range order {
 		if ctx.Err() != nil {
 			break
 		}
-		dir := "mobile/" + k.version + "/" + k.id + "/"
-		hash := archive.mapHash(dir, k)
+		dir := k.product + "/" + k.id + "/"
+		if _, seen := manifests[k.build]; !seen {
+			manifests[k.build] = archive.manifest(dir, k.build)
+		}
+		hash := manifests[k.build][k.file]
 		if hash == "" {
 			continue
 		}
@@ -104,7 +136,7 @@ func (r *Resolver) Resolve(ctx context.Context, frames []Frame) []Location {
 		if !m.decode(data) || m.file != k.file || m.buildID != k.id {
 			continue
 		}
-		m.resolve(ctx, groups[k], out)
+		m.resolve(ctx, k.product == "webclient", groups[k], out)
 	}
 	return out
 }

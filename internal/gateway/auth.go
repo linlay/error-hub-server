@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/linlay/error-hub-server/internal/platform"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -179,7 +180,7 @@ func (h *Hub) password(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "Retry login")
 		return
 	}
-	if _, err = tx.Exec("DELETE FROM sessions WHERE username=?", user); err != nil || tx.Commit() != nil {
+	if _, err = tx.Exec("DELETE FROM sessions WHERE username=?", user); err != nil || platform.Audit(tx, user, "password.changed", "member", user, "") != nil || tx.Commit() != nil {
 		storageFailure(w)
 		return
 	}
@@ -234,8 +235,18 @@ func (h *Hub) accounts(w http.ResponseWriter, r *http.Request) {
 			storageFailure(w)
 			return
 		}
-		if _, err = h.db.Exec("INSERT INTO accounts VALUES(?,?,?)", in.Username, pw, in.Project); err != nil {
+		tx, err := h.db.BeginTx(r.Context(), nil)
+		if err != nil {
+			storageFailure(w)
+			return
+		}
+		defer tx.Rollback()
+		if _, err = tx.Exec("INSERT INTO accounts VALUES(?,?,?)", in.Username, pw, in.Project); err != nil {
 			writeError(w, 409, "Name already in use")
+			return
+		}
+		if platform.Audit(tx, current(r).Username, "member.created", "member", in.Username, in.Project) != nil || tx.Commit() != nil {
+			storageFailure(w)
 			return
 		}
 		w.WriteHeader(204)
@@ -245,20 +256,27 @@ func (h *Hub) accounts(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 403, "Administrator cannot be removed")
 			return
 		}
-		if err := h.revoke(r.Context(), name); err != nil {
+		if err := h.revoke(r.Context(), current(r).Username, name); err != nil {
 			storageFailure(w)
 			return
 		}
 		w.WriteHeader(204)
 	}
 }
-func (h *Hub) revoke(ctx context.Context, name string) error {
+func (h *Hub) revoke(ctx context.Context, actor, name string) error {
 	tx, err := h.db.BeginTx(ctx, &sql.TxOptions{})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec("DELETE FROM accounts WHERE username=? AND project<>''", name); err != nil {
+	result, err := tx.Exec("DELETE FROM accounts WHERE username=? AND project<>''", name)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if err = platform.Audit(tx, actor, "member.removed", "member", name, ""); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("DELETE FROM sessions WHERE username=?", name); err != nil {

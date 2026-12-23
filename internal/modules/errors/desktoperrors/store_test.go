@@ -23,9 +23,9 @@ func testStore(t *testing.T, path string) *Store {
 	return store
 }
 
-func reportAt(t *testing.T, when time.Time, n int) *Envelope {
+func reportAt(t *testing.T, when time.Time, n int) []byte {
 	t.Helper()
-	return ParseEnvelope([]byte(fmt.Sprintf(`{"eventId":"%032x","occurredAt":%d,"app":{"version":"0.5.83","buildId":"unknown"},"runtime":{"host":"desktop","os":"darwin","arch":"arm64","process":"service"},"error":{"module":"agent-platform","action":"health-check","severity":"error","code":"SERVICE_UNAVAILABLE","type":"Error","frames":[]},"breadcrumbs":[]}`, n, when.UnixMilli())))
+	return []byte(fmt.Sprintf(`{"eventId":"%032x","occurredAt":%d,"app":{"version":"0.5.83","buildId":"unknown"},"runtime":{"host":"desktop","os":"darwin","arch":"arm64","process":"service"},"error":{"module":"agent-platform","action":"health-check","severity":"error","code":"SERVICE_UNAVAILABLE","type":"Error","frames":[]},"breadcrumbs":[]}`, n, when.UnixMilli()))
 }
 func checkCounts(t *testing.T, store *Store, wantEvents, wantIssues int) {
 	t.Helper()
@@ -43,7 +43,7 @@ func TestDesktopErrorsPersistentProjection(t *testing.T) {
 	s := testStore(t, path)
 	now := time.Now()
 	data := reportAt(t, now, 1)
-	if err := s.Record(ctx, data, "12345678123456781234567812345678", now); err != nil {
+	if err := s.Record(ctx, data, "12345678123456781234567812345678", nil, now); err != nil {
 		t.Fatal(err)
 	}
 	var id string
@@ -63,7 +63,7 @@ func TestDesktopErrorsPersistentProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened := testStore(t, path)
-	if err := reopened.Record(ctx, data, "12345678123456781234567812345678", now); err != nil {
+	if err := reopened.Record(ctx, data, "12345678123456781234567812345678", nil, now); err != nil {
 		t.Fatal(err)
 	}
 	d, err := reopened.Detail(ctx, id, nil, now, false)
@@ -81,14 +81,14 @@ func TestDesktopErrorsTransactionRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := reportAt(t, now, 1)
-	if err := s.Record(ctx, data, "12345678123456781234567812345678", now); err == nil {
+	if err := s.Record(ctx, data, "12345678123456781234567812345678", nil, now); err == nil {
 		t.Fatal("failed write acknowledged")
 	}
 	checkCounts(t, s, 0, 0)
 	if _, err := s.db.Exec("DROP TRIGGER simulate_error"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Record(ctx, data, "12345678123456781234567812345678", now); err != nil {
+	if err := s.Record(ctx, data, "12345678123456781234567812345678", nil, now); err != nil {
 		t.Fatal(err)
 	}
 	checkCounts(t, s, 1, 1)
@@ -99,7 +99,7 @@ func TestDesktopErrorsRetention(t *testing.T) {
 	ctx := t.Context()
 	now := time.Now().UTC()
 	for i := range 2 {
-		if err := s.Record(ctx, reportAt(t, now.Add(-time.Duration(i)*time.Hour), i), "12345678123456781234567812345678", now); err != nil {
+		if err := s.Record(ctx, reportAt(t, now.Add(-time.Duration(i)*time.Hour), i), "12345678123456781234567812345678", nil, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -131,7 +131,7 @@ func TestDesktopErrorsCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkCounts(t, s, maxEvents, 2)
-	if err := s.Record(t.Context(), reportAt(t, now, maxEvents+1), "12345678123456781234567812345678", now); err != nil {
+	if err := s.Record(t.Context(), reportAt(t, now, maxEvents+1), "12345678123456781234567812345678", nil, now); err != nil {
 		t.Fatal(err)
 	}
 	checkCounts(t, s, maxEvents, 2)
@@ -146,7 +146,7 @@ func TestDesktopErrorsCapacity(t *testing.T) {
 	for i := range 8 {
 		data := reportAt(t, now, maxEvents+2+i/2)
 		wg.Go(func() {
-			if err := s.Record(t.Context(), data, "12345678123456781234567812345678", now); err != nil {
+			if err := s.Record(t.Context(), data, "12345678123456781234567812345678", nil, now); err != nil {
 				t.Error(err)
 			}
 		})
@@ -166,7 +166,7 @@ func TestHistoryAfterExpiryAndGapDays(t *testing.T) {
 	s := testStore(t, filepath.Join(t.TempDir(), "retention.sqlite"))
 	now := time.Now().UTC()
 	for i := 0; i <= 2; i += 2 {
-		if err := s.Record(ctx, reportAt(t, now.Add(-time.Duration(i)*24*time.Hour), i), "12345678123456781234567812345678", now); err != nil {
+		if err := s.Record(ctx, reportAt(t, now.Add(-time.Duration(i)*24*time.Hour), i), "12345678123456781234567812345678", nil, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -186,7 +186,7 @@ func TestHistoryAfterExpiryAndGapDays(t *testing.T) {
 	if stats, err := s.DailyStats(ctx, future); err != nil || len(stats) != 2 {
 		t.Fatal("daily totals did not survive")
 	}
-	if err = s.Record(ctx, reportAt(t, future, 3), "12345678123456781234567812345678", future); err != nil {
+	if err = s.Record(ctx, reportAt(t, future, 3), "12345678123456781234567812345678", nil, future); err != nil {
 		t.Fatal(err)
 	}
 	h, err := s.History(ctx, id)
@@ -203,42 +203,21 @@ func TestHistoryAfterExpiryAndGapDays(t *testing.T) {
 }
 
 func TestSharedContracts(t *testing.T) {
-	wire, err := os.ReadFile(filepath.Join("..", "..", "contracts", "v1", "client.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := decodeReport(ParseEnvelope(wire), "11111111111111111111111111111111", Desktop, time.UnixMilli(1797060720000))
-	if r.Account == nil || r.Account.UserID != "zenmind-user:6" {
-		t.Fatal("missing account")
-	}
-	if err != nil || r.Host == "" || r.OS == "" || len(r.Frames) != 1 {
-		t.Fatal(r, err)
-	}
-}
-
-func TestIssueGroupingBySource(t *testing.T) {
-	event := Event{Code: "RENDER_FAILED", OS: "ios", BuildID: "a", Frames: []Frame{{File: "mobile/ios.hbc", Line: 1, Column: 5}}}
-	other := event
-	other.BuildID = "b"
-	if event.issueID(Mobile) == other.issueID(Mobile) {
-		t.Fatal("different JS builds merged")
-	}
-	event.Code, other.Code = "DATABASE_INIT_FAILED", "DATABASE_INIT_FAILED"
-	if event.issueID(Mobile) != other.issueID(Mobile) {
-		t.Fatal("database issue split across builds")
-	}
-	other.OS = "android"
-	if event.issueID(Mobile) == other.issueID(Mobile) {
-		t.Fatal("different platforms merged")
-	}
-	event.Frames = []Frame{{File: "internal/app/app.go", Line: 20, Column: 1}}
-	other.Frames = []Frame{{File: "internal/app/app.go", Line: 25, Column: 1}}
-	event.Code, other.Code = "PANIC", "PANIC"
-	if event.issueID(Platform) == other.issueID(Platform) {
-		t.Fatal("different panic sites merged")
-	}
-	event.Code, other.Code = "RUN_PERSIST_FAILED", "RUN_PERSIST_FAILED"
-	if event.issueID(Platform) != other.issueID(Platform) {
-		t.Fatal("persistence issue split by call site")
+	for _, kind := range []string{"client", "service"} {
+		t.Run(kind, func(t *testing.T) {
+			wire, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "v1", kind+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r Report
+			if kind == "client" {
+				r, err = decodeClient(wire, "desktop", "11111111111111111111111111111111", nil, time.UnixMilli(1797060720000))
+			} else {
+				r, err = decodeReport(wire, "11111111111111111111111111111111", true, nil, time.UnixMilli(1797060720000))
+			}
+			if err != nil || (kind == "service") != (r.Host != "") || r.OS == "" || len(r.Frames) != 1 {
+				t.Fatal(r, err)
+			}
+		})
 	}
 }

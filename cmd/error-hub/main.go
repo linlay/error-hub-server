@@ -12,9 +12,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/linlay/error-hub-server/internal/gateway"
 	"github.com/linlay/error-hub-server/ui"
 )
+
+func setting(name, legacy string) string {
+	if value, ok := os.LookupEnv("TELEMETRY_" + name); ok {
+		return value
+	}
+	return os.Getenv(legacy)
+}
 
 func main() {
 	syscall.Umask(0077)
@@ -26,13 +34,32 @@ func main() {
 	if dir == "" {
 		dir = "data"
 	}
-	if len(os.Args) != 1 {
-		log.Fatal("error-hub accepts configuration through environment variables only")
+	cfg := gateway.Config{Dir: dir, MapsDir: setting("MAPS_DIR", "ERROR_MAPS_DIR"), InitialPassword: os.Getenv("INITIAL_ADMIN_PASSWORD"), Secure: os.Getenv("COOKIE_SECURE") == "true", UI: ui.Assets()}
+	if path, specified := os.LookupEnv("PROJECTS_FILE"); specified {
+		cfg.ProjectsFile = path
+	} else if _, err := os.Stat("projects.yml"); !errors.Is(err, os.ErrNotExist) {
+		cfg.ProjectsFile = "projects.yml"
 	}
-	cfg := gateway.Config{Dir: dir, MapsDir: os.Getenv("ERROR_MAPS_DIR"), InitialPassword: os.Getenv("INITIAL_ADMIN_PASSWORD"), Secure: os.Getenv("COOKIE_SECURE") == "true", UI: ui.Assets()}
-	for v := range strings.SplitSeq(os.Getenv("ERROR_HUB_ALLOWED_HOSTS"), ",") {
-		if s := strings.TrimSpace(v); s != "" {
-			cfg.AllowedHosts = append(cfg.AllowedHosts, s)
+	cfg.SigningKey = os.Getenv("TELEMETRY_SIGNING_KEY")
+	cfg.SSOIssuer = setting("SSO_ISSUER", "ERROR_HUB_SSO_ISSUER")
+	cfg.SSOAudience = setting("SSO_AUDIENCE", "ERROR_HUB_SSO_AUDIENCE")
+	if pemPath := setting("SSO_PUBLIC_KEY", "ERROR_HUB_SSO_PUBLIC_KEY"); pemPath != "" || cfg.SSOIssuer != "" || cfg.SSOAudience != "" {
+		if cfg.SSOIssuer == "" || cfg.SSOAudience == "" || pemPath == "" {
+			log.Fatal("SSO requires issuer, audience and RSA public key file")
+		}
+		pem, err := os.ReadFile(pemPath)
+		if err != nil {
+			log.Fatal("cannot read SSO public key")
+		}
+		key, err := jwt.ParseRSAPublicKeyFromPEM(pem)
+		if err != nil || key.N.BitLen() < 2048 {
+			log.Fatal("invalid SSO RSA public key")
+		}
+		cfg.SSOPublicKey = key
+	}
+	for v := range strings.SplitSeq(setting("ALLOWED_HOSTS", "ERROR_HUB_ALLOWED_HOSTS"), ",") {
+		if host := strings.TrimSpace(v); host != "" {
+			cfg.AllowedHosts = append(cfg.AllowedHosts, host)
 		}
 	}
 	for v := range strings.SplitSeq(os.Getenv("TRUSTED_PROXIES"), ",") {
@@ -73,7 +100,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("Error Hub listening at %s", ln.Addr())
+	log.Printf("ZenMind Telemetry listening at %s", ln.Addr())
 	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
