@@ -23,27 +23,25 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/linlay/error-hub-server/internal/modules/errors/desktoperrors"
-	"github.com/linlay/error-hub-server/internal/modules/errors/errormaps"
 	"github.com/linlay/error-hub-server/internal/modules/rollout"
 	"github.com/linlay/error-hub-server/internal/store"
 )
 
 type Config struct {
-	AllowedHosts                              []string
-	Dir, MapsDir, InitialPassword, SigningKey string
-	ProjectsFile                              string
-	Proxies                                   []string
-	Secure                                    bool
-	UI                                        fs.FS
-	SSOIssuer, SSOAudience                    string
-	SSOPublicKey                              *rsa.PublicKey
+	AllowedHosts                     []string
+	Dir, InitialPassword, SigningKey string
+	ProjectsFile                     string
+	Proxies                          []string
+	Secure                           bool
+	UI                               fs.FS
+	SSOIssuer, SSOAudience           string
+	SSOPublicKey                     *rsa.PublicKey
 }
 type Gateway struct {
 	desktopErrors                                                      *desktoperrors.Store
 	reportLimit, profileLimit, feedbackLimit, usageLimit, rolloutLimit reportLimiter
 	reportNow                                                          func() time.Time
 	proxies                                                            []string
-	resolveErrorFrames                                                 func(context.Context, []errormaps.Frame) []errormaps.Location
 }
 type Project struct {
 	ID           string `json:"id"`
@@ -71,9 +69,6 @@ func Open(cfg Config) (*Hub, error) {
 		if _, e := netip.ParsePrefix(v); e != nil {
 			return nil, fmt.Errorf("invalid trusted proxy: %w", e)
 		}
-	}
-	if cfg.MapsDir != "" && !filepath.IsAbs(cfg.MapsDir) {
-		return nil, errors.New("maps directory must be absolute")
 	}
 	if cfg.Dir == "" {
 		return nil, errors.New("data directory required")
@@ -143,9 +138,6 @@ func (h *Hub) attach(p *Project) error {
 		return err
 	}
 	g := &Gateway{desktopErrors: s, proxies: h.cfg.Proxies, reportNow: time.Now}
-	if p.Kind == "client" && h.cfg.MapsDir != "" {
-		g.resolveErrorFrames = errormaps.New(filepath.Join(h.cfg.MapsDir, p.ID)).Resolve
-	}
 	p.gateway = g
 	p.TokenPending = p.Kind == "service" && len(p.digest) == 0
 	return nil

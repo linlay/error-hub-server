@@ -44,10 +44,10 @@ func (s *Snapshot) UnmarshalJSON(raw []byte) error {
 	var wire struct {
 		Mode                         string `json:"deploymentMode"`
 		Version, OS, OSVersion, Arch string
-		Toolchains                   json.RawMessage
+		Hardware                     profile.Hardware
 		EventIDs                     []string
 	}
-	if platform.ExactObject(raw, "deploymentMode version os osVersion arch toolchains eventIds", &wire) != nil || len(wire.EventIDs) > 5 {
+	if platform.ExactObject(raw, "deploymentMode version os osVersion arch hardware eventIds", &wire) != nil || len(wire.EventIDs) > 5 {
 		return platform.ErrInvalidJSON
 	}
 	for i, id := range wire.EventIDs {
@@ -55,11 +55,7 @@ func (s *Snapshot) UnmarshalJSON(raw []byte) error {
 			return platform.ErrInvalidJSON
 		}
 	}
-	tools, err := profile.ParseTools(wire.Toolchains)
-	if err != nil {
-		return err
-	}
-	s.Snapshot = profile.Snapshot{Mode: wire.Mode, Version: wire.Version, OS: wire.OS, OSVersion: wire.OSVersion, Arch: wire.Arch, Toolchains: tools}
+	s.Snapshot = profile.Snapshot{Mode: wire.Mode, Version: wire.Version, OS: wire.OS, OSVersion: wire.OSVersion, Arch: wire.Arch, Hardware: wire.Hardware}
 	if !s.Valid() {
 		return platform.ErrInvalidJSON
 	}
@@ -152,6 +148,9 @@ func List(ctx context.Context, db *sql.DB, project string, q url.Values) (Page, 
 		}
 		v := values[0]
 		switch k {
+		case "account":
+			where += " AND (instr(lower(account_subject),lower(?))>0 OR instr(lower(account_name),lower(?))>0)"
+			args = append(args, v)
 		case "page":
 			n, err := strconv.Atoi(v)
 			if err != nil || n < 1 || n > MaxReports {
@@ -206,7 +205,7 @@ func Get(ctx context.Context, db *sql.DB, project, id string) (Detail, error) {
 	var d Detail
 	var snapshot sql.NullString
 	d.ID = id
-	err := db.QueryRowContext(ctx, `SELECT created_at,category,status,content,contact,context,account_issuer,account_subject,account_name
+	err := db.QueryRowContext(ctx, `SELECT created_at,category,status,content,contact,json_remove(context,'$.toolchains'),account_issuer,account_subject,account_name
  FROM feedback WHERE project_id=? AND id=?`, project, id).Scan(&d.Created, &d.Category, &d.Status, &d.Content, &d.Contact, &snapshot, &d.Issuer, &d.Subject, &d.Name)
 	if err == nil && snapshot.Valid {
 		err = json.Unmarshal([]byte(snapshot.String), &d.Context)

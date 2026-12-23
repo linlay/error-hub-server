@@ -84,6 +84,15 @@ func initCatalog(db *sql.DB) error {
 	if _, err = tx.Exec(catalogSQL); err != nil {
 		return err
 	}
+	var hardware bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('client_profile') WHERE name='hardware')").Scan(&hardware); err != nil {
+		return err
+	}
+	if !hardware {
+		if _, err = tx.Exec("ALTER TABLE client_profile ADD COLUMN hardware TEXT NOT NULL DEFAULT '{}'"); err != nil {
+			return err
+		}
+	}
 	if version == 0 {
 		if _, err = tx.Exec("PRAGMA user_version=1"); err != nil {
 			return err

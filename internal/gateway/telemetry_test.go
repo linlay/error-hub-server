@@ -49,6 +49,9 @@ func TestProfileBudget(t *testing.T) {
 		post(strings.Replace(original, "{", "{"+v, 1), 400)
 	}
 	post(strings.Replace(original, `"zsh"`, `"zsh":"2", "z\u0073h"`, 1), 400)
+	for _, field := range []string{`"serial":1`, `"memoryGB":0`, `"model":"x:y"`, `"model":"/Users/name"`, `"cpuCores":2.1`, `"diskFreeBucket":"23GB"`} {
+		post(strings.Replace(original, `"hardware": {`, `"hardware": {`+field+",", 1), 400)
+	}
 	post(strings.Replace(original, `"zsh"`, `"ssh"`, 1), 400)
 	post(strings.Replace(original, "desktop_bundled", "standalone_linux", 1), 400)
 	post(strings.Replace(original, "desktop_bundled", "browser", 1), 400)
@@ -80,6 +83,9 @@ func TestProfileBudget(t *testing.T) {
 	before = count(t, db, "SELECT total_changes()")
 	for _, path := range []string{"profiles/summary", "profiles/versions", "profiles/toolchains", "overview"} {
 		body := checkDesktopResponse(t, f.request("GET", "/admin/"+path, "", "admin"), 200)
+		if path == "profiles/summary" && (!strings.Contains(body, "Apple") || !strings.Contains(body, "other")) {
+			t.Fatal(body)
+		}
 		if !strings.Contains(body, "devices") || strings.Contains(body, "hash") {
 			t.Fatal(body)
 		}
@@ -116,7 +122,8 @@ func TestFeedbackScopeAndAudit(t *testing.T) {
 		checkDesktopResponse(t, f.request("POST", submit, body, ""), status)
 	}
 	raw := contract(t, "feedback")
-	post(strings.Replace(raw, "maven", "brand", 1), 400)
+	post(strings.Replace(raw, "hardware", "toolchains", 1), 400)
+	post(strings.Replace(raw, "cpuCores", "brand", 1), 400)
 	post(strings.Replace(raw, `"context": {`, `"context": {"path":"unsafe",`, 1), 400)
 	post(strings.Replace(raw, "Windows", strings.Repeat("长", 1400), 1), 400)
 	post(strings.Replace(raw, "{", `{"requireAuth":true,`, 1), 401)
@@ -134,7 +141,7 @@ func TestFeedbackScopeAndAudit(t *testing.T) {
 	if res := get(list+"?category=bug&os=win32&version=0.6.0", 200); !strings.Contains(res, `"total":1`) || strings.Contains(res, "private-") {
 		t.Fatal(res)
 	}
-	if res := get(path, 200); !strings.Contains(res, "maven") || !strings.Contains(res, "eventIds") {
+	if res := get(path, 200); !strings.Contains(res, "cpuCores") || !strings.Contains(res, "eventIds") {
 		t.Fatal(res)
 	}
 	if _, err := db.Exec("INSERT INTO accounts VALUES('reader',x'00',?)", f.project); err != nil {

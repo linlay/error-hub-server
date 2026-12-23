@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/linlay/error-hub-server/internal/modules/errors/desktoperrors"
+	"github.com/linlay/error-hub-server/internal/modules/feedback"
 )
 
 func TestIdentityIsolation(t *testing.T) {
@@ -166,4 +168,83 @@ func TestTelemetryCollectorHostPolicy(t *testing.T) {
 	check("localhost", 403)
 	check("telemetry.example", 403)
 	check("TELEMETRY.example:8443", 404)
+}
+
+func TestFixedClientSSO(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := Open(Config{Dir: t.TempDir(), InitialPassword: random(16), ProjectsFile: "../../projects.yml", SSOIssuer: "https://issuer.invalid", SSOAudience: "reports", SSOPublicKey: &key.PublicKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	now := time.Now()
+	f := errorFixture{handler: h.Handler(), project: "desktop"}
+	f.sample.DeviceID = strings.Repeat("1", 32)
+	token := func(sub, name, typ, scope string) string {
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"aud": []string{"business", "reports"}, "iss": h.cfg.SSOIssuer, "iat": now.Unix(), "exp": now.Add(time.Hour).Unix(), "scope": scope, "sub": sub, "name": name})
+		tok.Header["typ"] = typ
+		raw, err := tok.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "Bearer " + raw
+	}
+	sample := strings.Replace(contract(t, "client"), "1797060720000", fmt.Sprint(now.UnixMilli()), 1)
+	post := func(n int, credential string, status int) {
+		body := strings.Replace(sample, strings.Repeat("0", 31)+"1", fmt.Sprintf("%032x", n), 1)
+		checkDesktopResponse(t, f.request("POST", collectPath, body, "", func(r *http.Request) {
+			if credential != "" {
+				r.Header.Set("Authorization", credential)
+			}
+		}), status)
+	}
+	const scopes = "profile telemetry"
+	post(1, token("A", "Alpha", "JWT", scopes), 401)
+	post(1, token("A", "Alpha", "at+jwt", "profile"), 403)
+	post(1, token("A", "Alpha", "at+jwt", scopes), 204)
+	post(2, token("A", "New", "at+jwt", scopes), 204)
+	post(3, token("B", "Beta", "at+jwt", scopes), 204)
+	post(4, "", 204)
+	p, _ := h.collector("desktop")
+	s := p.gateway.desktopErrors
+	page, err := s.List(t.Context(), nil, now)
+	if err != nil || len(page.Items) != 1 || page.Items[0].Accounts != 2 || page.Items[0].Devices != 1 {
+		t.Fatal(page, err)
+	}
+	for _, admin := range []bool{true, false} {
+		detail, err := s.Detail(t.Context(), page.Items[0].ID, nil, now, admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range detail.Events {
+			if !admin && e.Account != nil {
+				t.Fatal("account disclosed")
+			}
+			if admin && strings.HasSuffix(e.EventID, "1") && (e.Account == nil || e.Account.Name != "Alpha") {
+				t.Fatal("lost name snapshot")
+			}
+		}
+	}
+	for _, credential := range []string{"", token("A", "New", "at+jwt", scopes)} {
+		body := contract(t, "feedback")
+		if credential != "" {
+			body = strings.Replace(body, "00000000000000000000000000000010", "00000000000000000000000000000012", 1)
+		}
+		checkDesktopResponse(t, f.request("POST", "/api/v1/feedback", body, "", func(r *http.Request) {
+			r.Header.Set("X-Device-ID", f.sample.DeviceID)
+			if credential != "" {
+				r.Header.Set("Authorization", credential)
+			}
+		}), 201)
+	}
+
+	for query, want := range map[string]int{"A": 1, "new": 1, "missing": 0} {
+		matches, err := feedback.List(t.Context(), h.reader, p.ID, url.Values{"account": {query}, "page": {"1"}})
+		if err != nil || matches.Total != want || len(matches.Items) != want {
+			t.Fatal(query, matches, err)
+		}
+	}
 }

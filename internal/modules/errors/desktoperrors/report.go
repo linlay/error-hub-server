@@ -123,15 +123,15 @@ type envelope struct {
 // Keep the service and custom-project protocol independent.
 func decodeClient(data []byte, project, device string, account *Account, now time.Time) (Report, error) {
 	var body struct {
-		EventID           string
-		OccurredAt        int64
-		Version, OS, Arch string
-		DeploymentMode    *string
-		RequireAuth       bool
-		Error             json.RawMessage
+		EventID                             string
+		OccurredAt                          int64
+		Version, OS, Arch, BuildID, Process string
+		DeploymentMode                      *string
+		RequireAuth                         bool
+		Error                               json.RawMessage
 	}
 	if len(data) > MaxBytes || !idPattern.MatchString(device) ||
-		exactObject(data, "eventId occurredAt version os arch deploymentMode requireAuth error", &body) != nil ||
+		exactObject(data, "eventId occurredAt version os arch buildId process deploymentMode requireAuth error", &body) != nil ||
 		!idPattern.MatchString(body.EventID) || body.OccurredAt <= now.Add(-retention).UnixMilli() ||
 		body.OccurredAt > now.Add(5*time.Minute).UnixMilli() || !profile.ValidVersion(body.Version) ||
 		!slices.Contains(systems, body.OS) || !slices.Contains([]string{"arm64", "x64", "amd64", "unknown"}, body.Arch) {
@@ -146,13 +146,12 @@ func decodeClient(data []byte, project, device string, account *Account, now tim
 	}
 	if exactObject(body.Error, "severity module action code type frames", &failure) != nil ||
 		!slices.Contains(severities, failure.Severity) || failure.Frames == nil || len(failure.Frames) > 20 ||
-		(project == "platform" && (failure.Module != "agent-platform" || len(failure.Frames) != 0)) ||
 		(project == "webclient" && failure.Module != "agent-webclient") {
 		return Report{}, ErrInvalid
 	}
 	r := Report{DeviceID: device, Event: Event{
 		EventID: body.EventID, OccurredAt: min(body.OccurredAt, now.UnixMilli()),
-		Version: body.Version, OS: body.OS, Arch: body.Arch,
+		BuildID: body.BuildID, Process: body.Process, Version: body.Version, OS: body.OS, Arch: body.Arch,
 		Module: failure.Module, Action: failure.Action, Code: failure.Code,
 		Severity: failure.Severity, ErrorType: failure.Type, Frames: failure.Frames, Breadcrumbs: []string{},
 	}}
@@ -161,6 +160,32 @@ func decodeClient(data []byte, project, device string, account *Account, now tim
 			return Report{}, ErrInvalid
 		}
 		r.DeploymentMode = *body.DeploymentMode
+	}
+	r.Host = "desktop"
+	if project == "mobile" {
+		r.Host = "mobile"
+	}
+	if project != "mobile" && (r.OS != "darwin" && r.OS != "win32" || r.Arch != "arm64" && r.Arch != "x64") {
+		return Report{}, ErrInvalid
+	}
+	if (project == "mobile" && r.DeploymentMode != "mobile") || (project != "mobile" && r.DeploymentMode != "desktop_bundled") {
+		return Report{}, ErrInvalid
+	}
+	if project == "platform" || project == "mobile" {
+		if !acceptNative(project, &r.Event) {
+			return Report{}, ErrInvalid
+		}
+		return withAccount(r, account), nil
+	}
+	if (project == "webclient") != (r.Process == "webclient") || !slices.Contains(processes, r.Process) || r.Process == "native" || (!buildPattern.MatchString(r.BuildID) && !(project == "desktop" && r.BuildID == "unknown" && len(r.Frames) == 0)) {
+		return Report{}, ErrInvalid
+	}
+	if project == "webclient" {
+		switch r.Action + "/" + r.Code {
+		case "render/RENDER_FAILED", "navigate/LOAD_FAILED", "unknown/UNCAUGHT_EXCEPTION", "unknown/UNHANDLED_REJECTION":
+		default:
+			return Report{}, ErrInvalid
+		}
 	}
 	return validateClient(r, project == "webclient", account)
 }
@@ -224,12 +249,16 @@ func decodeReport(data []byte, id string, service bool, account *Account, now ti
 	return validateClient(r, r.Process == "webclient", account)
 }
 
-func validateClient(r Report, web bool, account *Account) (Report, error) {
+func withAccount(r Report, account *Account) Report {
 	r.AuthMode = "anonymous"
 	if account != nil {
 		r.AuthMode = "authenticated"
 		r.Account = account
 	}
+	return r
+}
+func validateClient(r Report, web bool, account *Account) (Report, error) {
+	r = withAccount(r, account)
 	if !slices.Contains(modules, r.Module) ||
 		!slices.Contains(actions, r.Action) || !slices.Contains(codes, r.Code) ||
 		!slices.Contains(errorTypes, r.ErrorType) {

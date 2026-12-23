@@ -10,6 +10,15 @@
   "os": "darwin",
   "osVersion": "15.3.1",
   "arch": "arm64",
+  "hardware": {
+    "manufacturer": "Apple",
+    "model": "MacBookPro18,3",
+    "cpuModel": "Apple M1 Pro",
+    "cpuCores": 10,
+    "gpuModel": "Apple M1 Pro",
+    "memoryGB": 16,
+    "diskFreeBucket": "100-250GB"
+  },
   "toolchains": {
     "zsh": "5.9",
     "homebrew": "4.4.12",

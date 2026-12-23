@@ -77,7 +77,7 @@ func (s *Store) RecordClient(ctx context.Context, data []byte, project, device s
 	if err != nil {
 		return err
 	}
-	return s.save(ctx, r, now)
+	return s.save(ctx, r, now, true)
 }
 
 func (s *Store) Record(ctx context.Context, data []byte, instance string, account *Account, now time.Time) error {
@@ -85,13 +85,15 @@ func (s *Store) Record(ctx context.Context, data []byte, instance string, accoun
 	if err != nil {
 		return err
 	}
-	return s.save(ctx, r, now)
+	return s.save(ctx, r, now, false)
 }
-func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
+func (s *Store) save(ctx context.Context, r Report, now time.Time, fixed bool) error {
 	// Re-encode the validated public projection only. Never persist the request
 	// bytes, headers, IP address or the random device identifier.
 	account := r.Account
-	r.Account = nil
+	if account != nil {
+		r.Account = &Account{Name: account.Name}
+	}
 	detail, err := json.Marshal(r.Event)
 	if err != nil {
 		return err
@@ -129,7 +131,7 @@ func (s *Store) save(ctx context.Context, r Report, now time.Time) error {
 		}
 		ref = &key
 		// Named clients share one installation ID across all three sources.
-		if r.Host != "" {
+		if !fixed {
 			r.DeviceID = key + ":" + r.DeviceID
 		}
 	}

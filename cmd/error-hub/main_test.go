@@ -6,19 +6,19 @@ import (
 )
 
 func TestSettingCompatibility(t *testing.T) {
-	t.Setenv("ERROR_MAPS_DIR", "legacy")
-	t.Setenv("TELEMETRY_MAPS_DIR", "updated")
-	if setting("MAPS_DIR", "ERROR_MAPS_DIR") != "updated" {
+	t.Setenv("ERROR_HUB_SSO_ISSUER", "legacy")
+	t.Setenv("TELEMETRY_SSO_ISSUER", "updated")
+	if setting("SSO_ISSUER", "ERROR_HUB_SSO_ISSUER") != "updated" {
 		t.Fatal("new setting must win")
 	}
-	t.Setenv("TELEMETRY_MAPS_DIR", "")
-	if setting("MAPS_DIR", "ERROR_MAPS_DIR") != "" {
+	t.Setenv("TELEMETRY_SSO_ISSUER", "")
+	if setting("SSO_ISSUER", "ERROR_HUB_SSO_ISSUER") != "" {
 		t.Fatal("explicit opt-out ignored")
 	}
-	if err := os.Unsetenv("TELEMETRY_MAPS_DIR"); err != nil {
+	if err := os.Unsetenv("TELEMETRY_SSO_ISSUER"); err != nil {
 		t.Fatal(err)
 	}
-	if setting("MAPS_DIR", "ERROR_MAPS_DIR") != "legacy" {
+	if setting("SSO_ISSUER", "ERROR_HUB_SSO_ISSUER") != "legacy" {
 		t.Fatal("old setting ignored")
 	}
 }

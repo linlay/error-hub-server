@@ -34,7 +34,7 @@ ZenMind 是固定项目名。所有部署使用同一名称和协议，项目及
 ## 二、核心能力规划（按优先级排序）
 
 ### P0：异常监控（Errors）
-- **完全兼容现有能力**：保留 `POST /api/v1/events`、按项目隔离的 `<projectId>.sqlite`、问题归组、状态流转与复发检测、180 天 UTC 趋势及私有 Source Map 还原。
+- **异常监控**沿用 `POST /api/v1/events`，各项目分别使用 `<projectId>.sqlite`，保留问题归组、状态流转、复发检测和 180 天 UTC 趋势。
 - **多形态区分**：结合运行形态标签（`desktop_bundled` / `standalone_linux` / `browser` / `mobile`），清晰区分桌面内嵌组件与未来独立 Linux 云端部署的稳定性表现。
 
 ### P1：版本信息与本地工具链环境画像（Environment Profile）
@@ -65,12 +65,12 @@ ZenMind 是固定项目名。所有部署使用同一名称和协议，项目及
   - `category`：`bug` / `feature` / `experience` / `performance` / `other`
   - `content`：用户主动填写的正文（UTF-8 纯文本，上限 4 KiB）
   - `contact`：可选，用户自愿填写的联系信息（≤ 128 字符）；已登录 SSO 时以服务端验签账号为准
-  - `context`：提交弹窗中**向用户明示并可勾选**的脱敏快照（当前版本、OS 具体版本、架构、运行形态、工具链版本摘要、可选关联的近期 `eventIds`）
+  - `context`：提交弹窗中**向用户明示并可勾选**的脱敏快照（当前版本、OS 具体版本、架构、运行形态、可选硬件信息、可选关联的近期 `eventIds`）
 - **首期边界**：先采用纯文本 + 脱敏快照（避免图片存储膨胀与误截隐私）；表结构预留扩展位以备后续评估。
 - **管理台视图**：
   - 反馈收件箱（按分类、状态、版本、OS、项目筛选）
   - 工单状态流转（`open` / `triaged` / `planned` / `resolved` / `closed`）与状态变更历史
-  - 详情页直接展示当时的工具链环境，按用户主动附带的 `eventIds` 在当前项目检索异常。反馈不接收设备标识，不做隐式设备或账号关联
+  - 详情页展示用户主动附带的环境快照，不含工具列表。用户附带 `eventIds` 时可在当前项目检索异常。四个固定客户端项目提交反馈时须携带安装标识 `X-Device-ID`。
 
 ### P2：按日汇总的使用习惯轻量报告（Usage Insights）
 用“本地轻量汇总”替代“实时行为埋点”，看清产品真实用法且完全不侵犯隐私：
@@ -164,7 +164,7 @@ Phase 0 至 Phase 3 的完整建表语句以 [catalog.sql](../internal/store/sch
 internal/
   platform/          # 严格 JSON、模块白名单与审计
   modules/
-    errors/          # 包含 desktoperrors 和 errormaps 子包，保持完全兼容
+    errors/          # 按来源校验打包位置与错误分类
     profile/         # 版本与本地工具链环境画像
     feedback/        # 意见反馈与状态流转
     usage/           # 零隐私日汇总使用洞察
@@ -177,7 +177,7 @@ internal/
 
 ## 四、API 与安全契约
 
-所有客户端接口延续相同安全红线：禁止 `Cookie` / `Referer` / `X-Api-Key` / 自报账号头；`application/json` 严格白名单校验；单项目独立限流；可选复用既有 RS256 OIDC 短时专票（`typ=at+jwt`，最长 15 分钟），按能力细分 `scope`（`errors:write`、`feedback:write`、`rollout:read`）。
+所有客户端接口延续相同安全红线：禁止 `Cookie` / `Referer` / `X-Api-Key` / 自报账号头；`application/json` 严格白名单校验；单项目独立限流；固定客户端按需复用 RS256 登录 Access Token（`typ=at+jwt`），统一要求 telemetry 权限。
 
 ### 4.1 客户端接口清单
 
@@ -185,7 +185,7 @@ internal/
 | --- | --- | --- | --- |
 | `POST /api/v1/events` | 异常上报（**100% 保持原样兼容**） | 匿名 / SSO JWT / Service Token | `204` |
 | `POST /api/v1/profile` | 上报版本、OS 具体版本与本地工具链版本 | 匿名（`X-Device-ID`）/ Service（`X-Instance-ID`） | `204` |
-| `POST /api/v1/feedback` | 用户主动提交意见反馈 | 匿名 / 可选 SSO JWT | `201 {"feedbackId":"..."}` |
+| `POST /api/v1/feedback` | 用户主动提交意见反馈 | 固定客户端携带 `X-Device-ID`，可选 SSO 访问令牌 | `201 {"feedbackId":"..."}` |
 | `POST /api/v1/usage` | 每日匿名使用习惯汇总包 | 匿名（`X-Device-ID`）/ Service（`X-Instance-ID`） | `204` |
 | `POST /api/v1/rollout` | 拉取命中的灰度开关与版本通道元数据 | 匿名 / 可选 SSO JWT / Service Token | `200`（签署实际返回的决策） |
 
@@ -236,11 +236,7 @@ internal/
     "os": "win32",
     "osVersion": "10.0.26100",
     "arch": "x64",
-    "toolchains": {
-      "powershell": "5.1.26100",
-      "pwsh": "7.4.6",
-      "maven": "3.9.9"
-    },
+    "hardware": {"cpuCores": 8, "memoryGB": 16},
     "eventIds": ["00000000000000000000000000000001"]
   }
 }
@@ -250,7 +246,7 @@ internal/
 请把 [usage.json](../contracts/v1/usage.json) 的日期替换为昨天的 UTC 日期。模块计数、工具成败与耗时分布、升级漏斗的[字段约束及统计口径](02-api.md#按日使用汇总)与管理台一致。
 
 #### 灰度与通道拉取（`POST /api/v1/rollout`）
-使用 [rollout.json](../contracts/v1/rollout.json) 的最小上下文，建议每次附加新的随机 nonce。可选 SSO 专票用于匹配内测名单。预置验签公钥后，使用 [verify-rollout.mjs](../contracts/v1/verify-rollout.mjs) 验证实际返回的决策。签名覆盖项目、快照号、请求摘要、评估时间、过期时间、开关和可选更新元数据。完整流程见[只读灰度与版本通道](02-api.md#只读灰度与版本通道)。
+使用 [rollout.json](../contracts/v1/rollout.json) 的最小上下文，建议每次附加新的随机 nonce。可选登录 Access Token用于匹配内测名单。预置验签公钥后，使用 [verify-rollout.mjs](../contracts/v1/verify-rollout.mjs) 验证实际返回的决策。签名覆盖项目、快照号、请求摘要、评估时间、过期时间、开关和可选更新元数据。完整流程见[只读灰度与版本通道](02-api.md#只读灰度与版本通道)。
 
 ### 4.3 管理台 API 扩展（`/admin/*`）
 沿用现有同源 JSON + HttpOnly Strict Cookie 会话与管理员/单项目只读成员鉴权：
@@ -272,7 +268,7 @@ internal/
 | 分组 | 菜单项 | 说明 |
 | --- | --- | --- |
 | **概览** | 总览（Overview） | 全端健康、版本分布、待处理反馈与灰度概况 |
-| **质量与反馈** | 异常监控（Issues） | 现有 Error Hub 完整功能（列表、详情、180 天趋势、Source Map） |
+| **质量与反馈** | 异常监控（Issues） | 异常列表、详情和 180 天趋势 |
 | | 意见反馈（Feedback） | 反馈收件箱、状态流转、环境快照与异常 Issue 穿透跳转 |
 | **环境与洞察** | 版本与环境（Environments） | OS 详细版本、本地工具链矩阵、部署形态（桌面内嵌 vs 云端 Linux） |
 | | 使用洞察（Usage） | 功能模块活跃度、智能体工具大类轮廓、按版本对比 |
@@ -289,8 +285,8 @@ internal/
 
 1. **展示与产品名**：管理台标题、文档与发布包对外统一为 **ZenMind Telemetry**（`zenmind-telemetry`）。
 2. **环境变量平滑兼容**：
-   - 已支持 `TELEMETRY_SSO_*`、`TELEMETRY_MAPS_DIR`、`TELEMETRY_SIGNING_KEY` 和 Compose 的 `TELEMETRY_PORT`。
-   - 启动时兼容读取旧环境变量（`ERROR_HUB_SSO_*`、`ERROR_MAPS_DIR`、`ERROR_HUB_PORT`），新旧同时配置时以新变量优先，不破坏老 Compose 与 `.env`。
+   - 已支持 `TELEMETRY_SSO_*`、`TELEMETRY_SIGNING_KEY` 和 Compose 的 `TELEMETRY_PORT`。
+   - 启动时兼容读取旧环境变量（`ERROR_HUB_SSO_*`、`ERROR_HUB_PORT`），新旧同时配置时以新变量优先，不破坏老 Compose 与 `.env`。
 3. **数据目录与接口兼容**：
    - 继续使用现有 `DATA_DIR` 与 `catalog.sqlite` + `<projectId>.sqlite`，升级时仅在 `catalog.sqlite` 内 `CREATE TABLE IF NOT EXISTS` 新增表并开启 WAL。
    - `POST /api/v1/events` 与既有 `/admin/issues/*` 路由和响应格式保持 100% 向后兼容。

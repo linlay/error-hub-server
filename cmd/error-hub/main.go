@@ -34,7 +34,7 @@ func main() {
 	if dir == "" {
 		dir = "data"
 	}
-	cfg := gateway.Config{Dir: dir, MapsDir: setting("MAPS_DIR", "ERROR_MAPS_DIR"), InitialPassword: os.Getenv("INITIAL_ADMIN_PASSWORD"), Secure: os.Getenv("COOKIE_SECURE") == "true", UI: ui.Assets()}
+	cfg := gateway.Config{Dir: dir, InitialPassword: os.Getenv("INITIAL_ADMIN_PASSWORD"), Secure: os.Getenv("COOKIE_SECURE") == "true", UI: ui.Assets()}
 	if path, specified := os.LookupEnv("PROJECTS_FILE"); specified {
 		cfg.ProjectsFile = path
 	} else if _, err := os.Stat("projects.yml"); !errors.Is(err, os.ErrNotExist) {

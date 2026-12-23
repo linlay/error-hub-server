@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS client_profile(
  project_id TEXT NOT NULL REFERENCES projects(id), device_hash BLOB NOT NULL,
  deployment_mode TEXT NOT NULL, channel TEXT NOT NULL, version TEXT NOT NULL,
  os TEXT NOT NULL, os_version TEXT NOT NULL, arch TEXT NOT NULL,
- component_versions TEXT NOT NULL, toolchains TEXT NOT NULL,
+ component_versions TEXT NOT NULL, toolchains TEXT NOT NULL, hardware TEXT NOT NULL DEFAULT '{}',
  first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, window_start INTEGER NOT NULL,
  refreshed INTEGER NOT NULL, PRIMARY KEY(project_id,device_hash)
 );
