@@ -155,7 +155,12 @@ func (h *Hub) collectFeedback(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if p.Kind != "client" || len(r.Header.Values("X-Instance-ID")) != 0 || len(r.Header.Values("X-Device-ID")) != 0 {
+	devices := r.Header.Values("X-Device-ID")
+	validDevice := len(devices) == 0
+	if fixedClient(r.Header.Get("X-Project-ID")) {
+		validDevice = len(devices) == 1 && profile.ValidID.MatchString(devices[0])
+	}
+	if p.Kind != "client" || len(r.Header.Values("X-Instance-ID")) != 0 || !validDevice {
 		telemetryError(w, platform.ErrInvalidJSON)
 		return
 	}

@@ -215,7 +215,7 @@ func TestSharedContracts(t *testing.T) {
 			} else {
 				r, err = decodeReport(wire, "11111111111111111111111111111111", true, nil, time.UnixMilli(1797060720000))
 			}
-			if err != nil || (kind == "service") != (r.Host != "") || r.OS == "" || len(r.Frames) != 1 {
+			if err != nil || (kind == "service") != (r.Host == "server") || r.OS == "" || len(r.Frames) != 1 {
 				t.Fatal(r, err)
 			}
 		})

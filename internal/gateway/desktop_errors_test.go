@@ -64,7 +64,7 @@ func newErrorFixture(t *testing.T) *errorFixture {
 		DeviceID: strings.Repeat("1", 32),
 		Event: desktoperrors.Event{
 			AuthMode: "anonymous", Host: "desktop", EventID: fmt.Sprintf("%032x", 1),
-			OccurredAt: f.now.UnixMilli(), Version: "0.5.83", BuildID: mapBuild,
+			OccurredAt: f.now.UnixMilli(), Version: "0.5.83", BuildID: "11111111-2222-4333-8444-555555555555",
 			OS: "win32", Arch: "x64", Process: "main", Module: "updates", Action: "verify-package",
 			Code: "UPDATE_CHECKSUM_MISMATCH", Severity: "error", ErrorType: "Error",
 			Frames:      []desktoperrors.Frame{{File: "dist-electron/main/index.js", Line: 1, Column: 238}},

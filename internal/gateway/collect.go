@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,7 +25,7 @@ func validClaim(s string) bool {
 	return len(s) > 0 && len(s) <= 256 && strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
-// Only dedicated access tokens. No key discovery from untrusted token headers.
+// Only signed access tokens. No key discovery from untrusted token headers.
 func (h *Hub) reporter(raw, project, scope string, now time.Time) (*desktoperrors.Account, int) {
 	if h.cfg.SSOPublicKey == nil || h.cfg.SSOIssuer == "" || h.cfg.SSOAudience == "" || len(raw) > 16384 {
 		return nil, 401
@@ -34,10 +35,16 @@ func (h *Hub) reporter(raw, project, scope string, now time.Time) (*desktoperror
 		jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(h.cfg.SSOIssuer), jwt.WithAudience(h.cfg.SSOAudience),
 		jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithTimeFunc(func() time.Time { return now }), jwt.WithStrictDecoding())
 	if err != nil || !token.Valid || token.Header["typ"] != "at+jwt" || token.Header["crit"] != nil ||
-		len(c.Audience) != 1 || !validClaim(c.Subject) || c.IssuedAt == nil || c.ExpiresAt.Sub(c.IssuedAt.Time) > 15*time.Minute {
+		!validClaim(c.Subject) || c.IssuedAt == nil || !c.ExpiresAt.After(c.IssuedAt.Time) {
 		return nil, 401
 	}
-	if c.Project != project || c.Scope != scope {
+	if fixedClient(project) {
+		if c.Project != "" || !slices.Contains(strings.Fields(c.Scope), "telemetry") {
+			return nil, 403
+		}
+	} else if len(c.Audience) != 1 || c.ExpiresAt.Sub(c.IssuedAt.Time) > 15*time.Minute {
+		return nil, 401
+	} else if c.Project != project || c.Scope != scope {
 		return nil, 403
 	}
 	if !validClaim(c.Name) {
@@ -50,7 +57,8 @@ func (h *Hub) reporter(raw, project, scope string, now time.Time) (*desktoperror
 // fixed client projects are addressable by name, never a service or another environment.
 func (h *Hub) collector(id string) (Project, bool) {
 	if !fixedClient(id) {
-		return h.lookup(id)
+		p, ok := h.lookup(id)
+		return p, ok && !(p.Kind == "client" && p.Environment == "" && fixedClient(p.Name))
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()

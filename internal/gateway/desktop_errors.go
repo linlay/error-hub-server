@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"context"
 	"errors"
 	"hash/maphash"
 	"io"
@@ -15,7 +14,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/linlay/error-hub-server/internal/modules/errors/desktoperrors"
-	"github.com/linlay/error-hub-server/internal/modules/errors/errormaps"
 )
 
 // The global budget bounds the number of keys even with many spoofed sources.
@@ -129,7 +127,7 @@ func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, cli
 		detail, err = s.desktopErrors.Detail(r.Context(), id, q, s.reportNow(), admin && client)
 		if err == nil {
 
-			response = s.adminErrorDetail(r.Context(), detail)
+			response = detail
 		}
 	}
 	if err != nil {
@@ -137,53 +135,6 @@ func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, cli
 		return
 	}
 	writeJSON(w, http.StatusOK, response)
-}
-
-// Source coordinates exist only in the admin response, never in intake or SQLite.
-type adminErrorFrame struct {
-	desktoperrors.Frame
-	errormaps.Location
-}
-
-type adminErrorEvent struct {
-	desktoperrors.Event
-	Frames []adminErrorFrame `json:"frames"`
-}
-
-func (s *Gateway) adminErrorDetail(ctx context.Context, detail *desktoperrors.Detail) any {
-	if s.resolveErrorFrames == nil {
-		return detail
-	}
-	// Resolve the whole page once, after the read transaction has closed.
-	var frames []errormaps.Frame
-	for _, event := range detail.Events {
-		for _, frame := range event.Frames {
-			frames = append(frames, errormaps.Frame{
-				Version: event.Version, BuildID: event.BuildID,
-				Process: event.Process,
-				File:    frame.File, Line: frame.Line, Column: frame.Column,
-			})
-		}
-	}
-	if len(frames) == 0 {
-		return detail
-	}
-	locations := s.resolveErrorFrames(ctx, frames)
-	if len(locations) != len(frames) {
-		return detail
-	}
-	events := make([]adminErrorEvent, len(detail.Events))
-	for i, event := range detail.Events {
-		events[i] = adminErrorEvent{Event: event, Frames: make([]adminErrorFrame, len(event.Frames))}
-		for j, frame := range event.Frames {
-			events[i].Frames[j] = adminErrorFrame{frame, locations[0]}
-			locations = locations[1:]
-		}
-	}
-	return struct {
-		Issue  desktoperrors.Issue `json:"issue"`
-		Events []adminErrorEvent   `json:"events"`
-	}{detail.Issue, events}
 }
 
 func (s *Gateway) allowReport(w http.ResponseWriter, r *http.Request) bool {

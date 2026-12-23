@@ -9,59 +9,64 @@
 | 请求头 | client | service |
 | --- | --- | --- |
 | `X-Project-ID` | 必填 | 必填 |
-| `X-Device-ID` | 必填，报告专用随机标识 | 禁止 |
+| `X-Device-ID` | 必填，上报安装标识 | 禁止 |
 | `X-Instance-ID` | 禁止 | 必填，服务实例随机标识 |
-| `Authorization` | 匿名时省略，认证时发送专用 Bearer | 必须使用对应项目的服务令牌 |
+| `Authorization` | 匿名时省略，认证时发送 Bearer Access Token | 必须使用对应项目的服务令牌 |
 
 默认客户端项目的 `X-Project-ID` 固定为 `desktop`、`webclient`、`platform` 或 `mobile`。自定义项目沿用管理台分配的 ID。设备标识、实例标识和 `eventId` 均为 32 位小写十六进制。禁止重复身份头、Cookie、Referer、API Key 和客户端自报账号。代理需保留上报头，覆盖 `X-Real-IP` 并关闭敏感日志。每项目每分钟每来源 60 次、总计 600 次，含错误请求。浏览器跨站上报需由受信宿主或同源代理转发，避免携带页面 Cookie 与 Referer。
 
 请参考自动测试覆盖的[客户端样例](../contracts/v1/client.json)与[后端样例](../contracts/v1/service.json)。发送时替换编号和时间。对象使用精确白名单，拒绝重复键、额外字段和 null。
 
 - `occurredAt` 是 Unix 毫秒。已满 30 天或超过未来 5 分钟的事件被拒绝，允许的未来时间按接收时间记录。
-- 默认客户端发送 `eventId`、`occurredAt`、`version`、`os`、`arch` 和 `error`。版本为三段数字，可带与画像相同的预发布后缀。系统取 darwin、win32、linux、ios、android，架构取 x64、amd64、arm64、unknown。
-- `error` 包含 severity、module、action、code、type、frames。客户端枚举和路径见[校验代码](../internal/modules/errors/desktoperrors/report.go)。frames 是最多 20 项的数组，每帧只含打包文件的相对路径、从 1 开始的行号和列号。客户端禁止自由文本。内嵌 WebClient 使用 `agent-webclient` 模块和 WebClient 脚本路径，内置 Platform 使用 `agent-platform` 模块和空帧数组。
+- 固定客户端发送 `eventId`、`occurredAt`、`version`、`buildId`、`process`、`deploymentMode`、`os`、`arch` 和 `error`。版本为三段数字，构建号为小写 UUID v4，Desktop 缺少构建号时仅允许 unknown 且帧列表为空。桌面三来源限定 darwin / win32，移动端限定 ios / android。
+- `error` 只含 severity、module、action、code、type、frames。[来源规则](../internal/modules/errors/desktoperrors/source.go)与[报文校验](../internal/modules/errors/desktoperrors/report.go)共同限定错误组合和最多 20 帧位置。Desktop 和 WebClient 发送打包脚本相对位置，Platform 发送 Go 相对文件与行号，Mobile 保留 Hermes 字节码偏移。禁止原始错误文本、源码、绝对路径和用户信息。
 - 独立服务和原有自定义项目沿用 `app`、`runtime`、`breadcrumbs` 结构。后端 `runtime.host` 为 server，`process` 为 service，`breadcrumbs` 为空，可附加已脱敏、最多 512 字节的 `error.message`。
-- 认证客户端同时在顶层设置 `requireAuth: true`。缺失凭证返回 401。携带凭证时无条件验证。账号只从校验后的凭证取得。匿名事件不携带凭证，`requireAuth` 省略或为 false。
+- 固定客户端仅以请求头传递身份。凭据无效拒绝请求。自定义客户端可用 `requireAuth: true` 声明必须认证。
 
 成功或重复命中已保留的事件 ID 返回 204。首次入库的身份和发生时间不可通过重试覆盖。400 表示协议错误，401 表示凭证无效，403 表示项目或权限不匹配，404 表示项目不可用，413 表示过大，415 表示格式错误。超时、408、429、5xx 使用同一个事件 ID 有限退避，遵循 Retry-After。客户端绝不能因错误改用匿名模式。
 
-两种异常报文均可在顶层加 `deploymentMode`，取值与系统约束同画像。服务项目只允许显式声明 `standalone_linux`。字段保存在原明细 JSON 中，不参与问题归组。历史事件未声明形态时，仍能在未限制形态的查询中找到。
+固定客户端的形态为 `desktop_bundled` 或 `mobile`。服务项目显式声明形态时只允许 `standalone_linux`。
 
 ## Desktop 接入
 
-环境包的 `desktop-init.json` 中使用 `report`。正式构建校验预置的接收地址。以下示例中的域名仅作占位。
+Desktop 和 Mobile 分别使用品牌环境包。下列域名仅供示例，生产构建应分别指定可信目标。
 
 ```json
 {
+  "brandId": "zenmind",
+  "environmentId": "example",
   "report": {
-    "baseUrl": "https://transit.example.test/api/report/",
-    "errorEndpoint": "https://errors.example.test/api/v1/events",
-    "types": ["device", "feedback", "error"]
+    "device": {"baseUrl": "https://profile.example.test/api/v1/"},
+    "feedback": {"baseUrl": "https://feedback.example.test/api/v1/"},
+    "error": {"baseUrl": "https://errors.example.test/api/v1/"},
+    "usage": {"baseUrl": "https://usage.example.test/api/v1/"},
+    "rollout": {"baseUrl": "https://rollout.example.test/api/v1/"}
   }
 }
 ```
 
-默认不包含 `error`。启用后，用户还须在关于页主动开启。设备登记和反馈使用 `baseUrl`，三个来源共用 `errorEndpoint` 和同一个上报专用随机设备标识。主进程将自身捕获的异常及服务启停失败归入 `desktop`，将预加载桥交接的异常归入 `webclient`，将内置 Platform 的文件交接异常归入 `platform`。只有 Desktop 自身的报告允许关联账号。上报不携带源码、Go 文件路径、构建编号或原始错误文本。
+分别追加 profile、feedback、events、usage、rollout。缺项关闭，空或缺失的 report 全关。构建和运行时核对品牌、环境和各自的 HTTPS 地址。两个品牌独立部署。异常自动启用，画像与使用统计独立授权，默认关闭，撤回时清除对应待发数据。
 
-可选的 `report.errorAudience` 省略时只提供匿名模式。开启关联账号需已验证的原生 OIDC 会话和支持 OAuth Token Exchange 的同源 token 端点。Desktop 请求 `audience`、`scope=errors:write` 和 `project_id`，身份服务必须自行校验项目授权，返回与当前用户及签发者一致的专用 Bearer。不得发送普通业务 Token、ID Token、Refresh Token 或安装私钥给 ZenMind Telemetry。
+Desktop 主进程负责 desktop、webclient 和 platform。三来源共用 SHA-256("telemetry" + 品牌 + deviceId) 的前 32 位小写十六进制字符。Mobile 独立生成并持久化随机安装标识。异常加密队列最多 50 条、24 小时，切换目标清空队列。入队时匿名的事件始终匿名。任务归属明确且发送时账号一致才读取当前登录凭据，退出或换号后原事件按安装标识匿名发送。
 
-ZenMind Telemetry 用部署指定的 RSA 公钥验证 RS256 JWT，要求 `typ=at+jwt`、`iss`、`aud`、非空 `sub`、`iat`、`exp`、`project_id` 和 `errors:write` 权限，签发到到期最多 15 分钟。可选 `name` 用于展示。仅允许一个受众和 `errors:write` 一个权限。JWT 校验在本地完成，若需即时撤销还需签发方提供在线状态验证。服务端项目令牌只保存在可信后端，禁止打包进本地 Platform 或 Desktop。
+构建时指定 `TELEMETRY_SSO_AUDIENCE`，投递时按接口检查受众与权限，仅向各自已核验的目标发送，不跟随重定向。Hub 配置 `TELEMETRY_SSO_ISSUER`、`TELEMETRY_SSO_PUBLIC_KEY` 和同一受众，验证 RS256 签名、`typ=at+jwt`、iss、aud、sub、iat、exp 和 scope。固定客户端复用普通登录 Access Token，不接受带 project_id 的专票。异常、反馈、灰度统一要求 telemetry。画像和汇总始终匿名。管理员可以查询账号 ID 和事件发生时上报凭据中的姓名。自定义项目保持原有项目鉴权。
 
-Desktop 的加密队列最多保留 24 小时、50 条。401 时重新换票一次，仍失败则暂停等待新的有效会话。退出、切换账号或改为匿名时清空关联事件。关闭上报或更换目标清除旧标识和队列。设备 ID 随本次授权生成，三类事件即使身份模式不同也能按该标识的摘要关联。
+两个客户端构建时通过 `TELEMETRY_ROLLOUT_PUBLIC_KEY` 预置本部署的 Ed25519 原始 32 字节公钥（标准 Base64）。请求带随机 nonce，签名、请求摘要、项目、快照版本或时效检查失败时仅使用同目标、账号、安装和版本的有效缓存，否则使用默认行为。Desktop 的 updates 和发布条件仅限制已验证的更新，Mobile 的 feedback 控制反馈入口，默认均启用。
 
 ## 环境画像
 
 `POST /api/v1/profile`，示例见 [profile.json](../contracts/v1/profile.json)。单个未压缩 JSON 对象，最大 4 KiB。环境与反馈均要求 `Content-Type: application/json` 和单个 `X-Project-ID`，禁止 Cookie、Referer、自报账号头、未知字段、重复键、null 和查询参数。项目暂停后停止接收。每分钟画像最多 600 次/项目、60 次/来源，反馈单独限流至 60 次/项目、10 次/来源。
 
-- 客户端用上报专用的随机 `X-Device-ID`，不要携带凭证。受控服务使用项目令牌和 `X-Instance-ID`，仅限 `standalone_linux`。两种随机标识均为 32 位小写十六进制，主库只存按项目计算的摘要。
+- 客户端用上报专用的 `X-Device-ID`，不要携带凭证。受控服务使用项目令牌和 `X-Instance-ID`，仅限 `standalone_linux`。两种标识均为 32 位小写十六进制，主库只存按项目计算的摘要。
 - `deploymentMode` 允许 `desktop_bundled`、`standalone_linux`、`browser`、`mobile`，`channel` 允许 `stable`、`beta`、`canary`、`internal`。版本为三段数字，可附加如 `-beta.1` 的预发布后缀。可选 `components` 只接受四个内置项目名。
 - `os` 允许 darwin、win32、linux、ios、android。`osVersion` 为一至四段数字，Linux 也允许如 `ubuntu-24.04` 的规范标识。`arch` 允许 arm64、x64、amd64。
+- 画像和反馈快照共用可选 `hardware`，仅含品牌、型号、CPU 型号与逻辑核数、GPU 型号、整数 GB 内存和剩余磁盘区间。型号只出现一次时归为其他，占比以该项有值的安装数为分母。反馈不接收工具列表。
 - 可选 `toolchains` 按[工具白名单](../internal/modules/profile/profile.go)发送一至四段数字版本。未安装、超时、未探测或无法规范化时省略对应字段，不接受 `none`、命令输出、路径和环境变量。浏览器及移动端不附带工具。检出率的分母是所选范围内上报过画像的安装实例数。
 - 客户端应在取得授权后异步探测并缓存 24 小时。服务端从首次接收起按 24 小时窗口去重，版本、组件版本或工具变化仅额外刷新一次。接收成功或已去重均返回 `204`。超过存储容量或限流返回 `429`，遵循 Retry-After。
 
 ## 意见反馈
 
-`POST /api/v1/feedback` 仅限客户端项目，请求体最多 16 KiB。匿名提交时只需上述公共请求头，禁止携带设备或实例标识。最小示例为
+`POST /api/v1/feedback` 仅限客户端项目，请求体最多 16 KiB。四个固定客户端项目必须带安装标识 `X-Device-ID`，禁止携带实例标识。最小示例为
 
 ```json
 {"feedbackId":"00000000000000000000000000000010","category":"feature","content":"希望支持快捷切换项目。"}
@@ -69,7 +74,7 @@ Desktop 的加密队列最多保留 24 小时、50 条。401 时重新换票一�
 
 - 每次主动提交生成新的 32 位小写十六进制 `feedbackId`。相同项目同编号同内容重试返回原 `201` 和 `{"feedbackId":"…"}`，内容或账号不一致返回 `409`。
 - `category` 取 bug、feature、experience、performance 或 other。正文最多 4096 个 UTF-8 字节，联系方式可选且最多 128 字符。经用户确认后可带 [context 快照](../contracts/v1/feedback.json)，其中 `eventIds` 最多 5 个互异的本项目事件编号。仅支持在管理台按编号跳转。事件过期后可能无匹配结果。
-- 如需关联账号，使用对应项目的 `feedback:write` 专票及 `requireAuth: true`，验签要求与异常上报一致。异常专票和业务凭证不可复用。服务端不从联系方式推断身份。
+- 关联账号需要 `telemetry`，服务端只从验签通过的凭据读取身份。换号时客户端取消提交，失败重试沿用原编号。
 - Desktop 当前的 Transit Hub 登记与反馈报文、凭证和成功状态码不同。需在客户端单独适配并验证新旧版本并行后再切换，禁止仅改 baseUrl。
 
 ## 按日使用汇总
@@ -84,7 +89,7 @@ Desktop 的加密队列最多保留 24 小时、50 条。401 时重新换票一�
 
 ## 只读灰度与版本通道
 
-`POST /api/v1/rollout` 发送 [rollout.json](../contracts/v1/rollout.json)，与使用汇总有相同的大小和独立限流。可额外发送每次新生成的 32 位小写十六进制随机 `nonce`，建议所有接收端使用。客户端需要 `X-Device-ID`，内测账号另带专用 `rollout:read` 短时 JWT。账号只取验签后的 `sub`。服务项目使用 `X-Instance-ID` 和项目令牌，限独立 Linux。禁止携带管理会话和自报账号。
+`POST /api/v1/rollout` 发送 [rollout.json](../contracts/v1/rollout.json)，与使用汇总有相同的大小和独立限流。可额外发送每次新生成的 32 位小写十六进制随机 `nonce`，建议所有接收端使用。客户端需要 `X-Device-ID`，账号定向使用具备 `telemetry` 权限的登录 Access Token。账号只取验签后的 `sub`。服务项目使用 `X-Instance-ID` 和项目令牌，限独立 Linux。禁止携带管理会话和自报账号。
 
 响应为 `200`，未发布时返回 `404`，未启用签名时返回 `503`。不要依据未验签的顶层字段执行任何操作。参见[可运行的 Node.js 验签函数](../contracts/v1/verify-rollout.mjs)。以下示例中 publicKey 由构建时独立预置，body 与实际发送的 UTF-8 正文逐字节相同。
 
@@ -134,7 +139,7 @@ const enabled = decision.flags["new-work-panel"] === true
 | `GET /admin/stats/daily` | 全项目最近 180 个 UTC 日内的事件数、致命错误数和对应的认证子集 |
 | `GET /admin/overview` | 当前项目近七天画像安装数和近七个 UTC 日异常、致命事件数。另有留存事件中未解决的致命问题数。仅管理员额外看到全部待处理反馈数和已发布且至少一条规则比例大于零的启用开关数 |
 | `GET /admin/profiles/summary`、`/admin/profiles/toolchains`、`/admin/profiles/versions` | 画像分布、工具检出与每日版本统计，支持 days=7、30、90 和 deploymentMode。工具或日期内版本超过 12 个时合并尾部计数 |
-| `GET /admin/feedback` | 管理员按项目查询。按 category、status、version、os、deploymentMode 和 page 筛选，每页 20 条 |
+| `GET /admin/feedback` | 管理员按项目查询。按 account（账号 ID 或姓名）、category、status、version、os、deploymentMode 和 page 筛选，每页 20 条 |
 | `GET /admin/feedback/{id}`、`GET /admin/feedback/{id}/history` | 管理员查看本项目反馈详情和最近 100 次状态变化 |
 | `PUT /admin/feedback/{id}` | 管理员提交 `{"status":"planned"}`，状态取 open、triaged、planned、resolved、closed，重复设置相同状态不产生历史 |
 | `GET /admin/usage/summary`、`GET /admin/usage/modules` | 本项目使用汇总或仅模块与安装日，详见上文 |

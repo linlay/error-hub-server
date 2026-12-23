@@ -20,7 +20,7 @@ func TestTargeting(t *testing.T) {
 		t.Fatal(v)
 	}
 	for _, subject := range []string{"", "unknown"} {
-		if v := eval(subject, c); v.Flags["panel"] || v.Release != nil {
+		if v := eval(subject, c); len(v.Flags) != 2 || v.Flags["updates"] || v.Flags["panel"] || v.Release != nil {
 			t.Error(subject, v)
 		}
 	}
@@ -35,6 +35,14 @@ func TestTargeting(t *testing.T) {
 	}
 	other := c
 	other.Arch = "x64"
+	if _, restricted := eval("tester", other).Flags["updates"]; restricted {
+		t.Fatal("unrelated platform restricted")
+	}
+	d.Flags = append(d.Flags, Flag{Key: "updates"})
+	if v := eval("tester", c); v.Release != nil || v.Flags["updates"] {
+		t.Fatal(v)
+	}
+	d.Flags = d.Flags[:1]
 	if v := eval("tester", other); !v.Flags["panel"] || v.Release != nil {
 		t.Error(v)
 	}

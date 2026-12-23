@@ -249,7 +249,7 @@ func (s *Store) Detail(ctx context.Context, id string, q url.Values, now time.Ti
 	result := &Detail{Issue: items[0]}
 	projection := "e.detail"
 	if viewAccounts {
-		projection += ",a.ref,a.subject,a.name"
+		projection += ",a.ref,a.subject,json_extract(e.detail,'$.account.name')"
 		from = strings.Replace(from, " WHERE 1=1", " LEFT JOIN report_account a ON a.ref=e.account_ref WHERE 1=1", 1)
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT "+projection+from+" ORDER BY e.occurred_at DESC, e.rowid DESC LIMIT 20", args...)
@@ -271,6 +271,7 @@ func (s *Store) Detail(ctx context.Context, id string, q url.Values, now time.Ti
 		if err := json.Unmarshal(detail, &event); err != nil {
 			return nil, err
 		}
+		event.Account = nil
 		if ref.Valid {
 			event.Account = &Account{Ref: ref.String, Subject: subject.String, Name: name.String}
 		}

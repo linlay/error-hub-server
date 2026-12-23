@@ -29,7 +29,39 @@ func ValidMode(mode string) bool {
 	return slices.Contains([]string{"desktop_bundled", "standalone_linux", "browser", "mobile"}, mode)
 }
 
+type Hardware map[string]any
+
+var modelName = regexp.MustCompile(`^[\pL\pN ()+,._®™@-]{1,96}$`)
+
+func (h *Hardware) UnmarshalJSON(data []byte) error {
+	values := map[string]any{}
+	if platform.ExactObject(data, "manufacturer model cpuModel cpuCores gpuModel memoryGB diskFreeBucket", &values) != nil {
+		return platform.ErrInvalidJSON
+	}
+	for key, value := range values {
+		text, _ := value.(string)
+		n, _ := value.(float64)
+		var valid bool
+		switch key {
+		case "cpuCores":
+			valid = n >= 1 && n <= 1024 && n == float64(int(n))
+		case "memoryGB":
+			valid = n >= 1 && n <= 16384 && n == float64(int(n))
+		case "diskFreeBucket":
+			valid = slices.Contains([]string{"<10GB", "10-50GB", "50-100GB", "100-250GB", "250GB+"}, text)
+		default:
+			valid = modelName.MatchString(text) && strings.TrimSpace(text) == text
+		}
+		if !valid {
+			return platform.ErrInvalidJSON
+		}
+	}
+	*h = values
+	return nil
+}
+
 type Snapshot struct {
+	Hardware   Hardware          `json:"hardware,omitempty"`
 	Mode       string            `json:"deploymentMode"`
 	Version    string            `json:"version"`
 	OS         string            `json:"os"`
@@ -70,7 +102,7 @@ func ValidDeployment(mode, os string) bool {
 
 func (s Snapshot) Valid() bool {
 	return ValidDeployment(s.Mode, s.OS) && ValidVersion(s.Version) &&
-		slices.Contains([]string{"arm64", "x64", "amd64"}, s.Arch) &&
+		(slices.Contains([]string{"arm64", "x64", "amd64"}, s.Arch) || s.Mode == "mobile" && s.Arch == "unknown") &&
 		(numeric.MatchString(s.OSVersion) || s.OS == "linux" && linux.MatchString(s.OSVersion)) &&
 		(len(s.Toolchains) == 0 || s.Mode != "mobile" && s.Mode != "browser")
 }
@@ -99,9 +131,10 @@ func Parse(raw []byte) (Report, error) {
 	var wire struct {
 		Mode                                  string `json:"deploymentMode"`
 		Version, OS, OSVersion, Arch, Channel string
+		Hardware                              Hardware
 		Toolchains, Components                json.RawMessage
 	}
-	if platform.ExactObject(raw, "deploymentMode channel version components os osVersion arch toolchains", &wire) != nil ||
+	if platform.ExactObject(raw, "deploymentMode channel version components os osVersion arch toolchains hardware", &wire) != nil ||
 		!slices.Contains([]string{"stable", "beta", "canary", "internal"}, wire.Channel) {
 		return Report{}, platform.ErrInvalidJSON
 	}
@@ -109,7 +142,7 @@ func Parse(raw []byte) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	s := Snapshot{wire.Mode, wire.Version, wire.OS, wire.OSVersion, wire.Arch, tools}
+	s := Snapshot{wire.Hardware, wire.Mode, wire.Version, wire.OS, wire.OSVersion, wire.Arch, tools}
 	if !s.Valid() {
 		return Report{}, platform.ErrInvalidJSON
 	}
@@ -126,17 +159,21 @@ func Save(ctx context.Context, db *sql.DB, project, device string, r Report, now
 	digest := sha256.Sum256([]byte(project + "\x00" + device))
 	components, _ := json.Marshal(r.Components)
 	tools, _ := json.Marshal(r.Toolchains)
+	hardware := []byte("{}")
+	if len(r.Hardware) > 0 {
+		hardware, _ = json.Marshal(r.Hardware)
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	var previous Report
-	var oldTools, oldComponents string
+	var oldHardware, oldTools, oldComponents string
 	var last, start int64
 	var refreshed bool
-	err = tx.QueryRow(`SELECT deployment_mode,channel,version,os,os_version,arch,component_versions,toolchains,last_seen,window_start,refreshed
- FROM client_profile WHERE project_id=? AND device_hash=?`, project, digest[:]).Scan(&previous.Mode, &previous.Channel, &previous.Version, &previous.OS, &previous.OSVersion, &previous.Arch, &oldComponents, &oldTools, &last, &start, &refreshed)
+	err = tx.QueryRow(`SELECT deployment_mode,channel,version,os,os_version,arch,component_versions,toolchains,hardware,last_seen,window_start,refreshed
+ FROM client_profile WHERE project_id=? AND device_hash=?`, project, digest[:]).Scan(&previous.Mode, &previous.Channel, &previous.Version, &previous.OS, &previous.OSVersion, &previous.Arch, &oldComponents, &oldTools, &oldHardware, &last, &start, &refreshed)
 	now = now.UTC()
 	stamp := now.UnixMilli()
 	day := now.Format(time.DateOnly)
@@ -156,18 +193,18 @@ func Save(ctx context.Context, db *sql.DB, project, device string, r Report, now
 	case stamp-start >= (24 * time.Hour).Milliseconds():
 		start, refreshed = stamp, false
 	default:
-		if refreshed || stamp < last || (r.Version == previous.Version && string(components) == oldComponents && string(tools) == oldTools) {
+		if refreshed || stamp < last || (r.Version == previous.Version && string(components) == oldComponents && string(tools) == oldTools && string(hardware) == oldHardware) {
 			return nil
 		}
 		refreshed = true
 	}
-	_, err = tx.Exec(`INSERT INTO client_profile(project_id,device_hash,deployment_mode,channel,version,os,os_version,arch,component_versions,toolchains,first_seen,last_seen,window_start,refreshed)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = tx.Exec(`INSERT INTO client_profile(project_id,device_hash,deployment_mode,channel,version,os,os_version,arch,component_versions,toolchains,hardware,first_seen,last_seen,window_start,refreshed)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
  ON CONFLICT(project_id,device_hash) DO UPDATE SET
  deployment_mode=excluded.deployment_mode,channel=excluded.channel,version=excluded.version,os=excluded.os,os_version=excluded.os_version,
- arch=excluded.arch,component_versions=excluded.component_versions,toolchains=excluded.toolchains,
+ arch=excluded.arch,component_versions=excluded.component_versions,toolchains=excluded.toolchains,hardware=excluded.hardware,
  last_seen=excluded.last_seen,window_start=excluded.window_start,refreshed=excluded.refreshed`,
-		project, digest[:], r.Mode, r.Channel, r.Version, r.OS, r.OSVersion, r.Arch, string(components), string(tools), stamp, stamp, start, refreshed)
+		project, digest[:], r.Mode, r.Channel, r.Version, r.OS, r.OSVersion, r.Arch, string(components), string(tools), string(hardware), stamp, stamp, start, refreshed)
 	if err != nil {
 		return err
 	}
@@ -214,6 +251,7 @@ type Bin struct {
 	Devices int    `json:"devices"`
 }
 type Summary struct {
+	Hardware      []Bin `json:"hardware"`
 	Devices       int   `json:"devices"`
 	Versions      []Bin `json:"versions"`
 	Systems       []Bin `json:"systems"`
@@ -245,7 +283,7 @@ func bins(ctx context.Context, tx *sql.Tx, query string, args ...any) ([]Bin, er
 func rankedVersions(ctx context.Context, tx *sql.Tx, grouped string, args ...any) ([]Bin, error) {
 	return bins(ctx, tx, `WITH totals(k,v,n) AS (`+grouped+`), ranked AS (
  SELECT k,v,n,row_number() OVER (PARTITION BY k ORDER BY n DESC,v) rank FROM totals)
- SELECT k,CASE WHEN rank<=12 THEN v ELSE 'other' END AS label,sum(n)
+ SELECT k,CASE WHEN rank<=12 AND (k NOT IN ('model','cpuModel','gpuModel') OR n>1) THEN v ELSE 'other' END AS label,sum(n)
  FROM ranked GROUP BY k,label ORDER BY k DESC,min(rank)`, args...)
 }
 
@@ -283,6 +321,10 @@ func Query(ctx context.Context, db *sql.DB, project, mode, view string, days int
 		if err != nil {
 			return nil, err
 		}
+	}
+	s.Hardware, err = rankedVersions(ctx, tx, "SELECT j.key,CAST(j.value AS TEXT),count(*) FROM client_profile,json_each(hardware) j"+where+" GROUP BY j.key,j.value", args...)
+	if err != nil {
+		return nil, err
 	}
 	s.Components, err = bins(ctx, tx, "SELECT j.key,j.value,count(*) FROM client_profile,json_each(component_versions) j"+where+" GROUP BY j.key,j.value ORDER BY 3 DESC,1,2 LIMIT 50", args...)
 	return s, err

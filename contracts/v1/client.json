@@ -3,6 +3,9 @@
   "occurredAt": 1797060720000,
   "version": "0.5.89",
   "os": "darwin",
+  "deploymentMode": "desktop_bundled",
+  "buildId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  "process": "renderer",
   "arch": "arm64",
   "error": {
     "severity": "error",

@@ -32,7 +32,7 @@ func validChannel(s string) bool {
 }
 func validArch(s string) bool { return s == "arm64" || s == "x64" || s == "amd64" }
 func (c Context) Valid() bool {
-	return profile.ValidDeployment(c.Mode, c.OS) && validChannel(c.Channel) && validArch(c.Arch) && profile.ValidVersion(c.Version) && (c.Nonce == "" || profile.ValidID.MatchString(c.Nonce))
+	return profile.ValidDeployment(c.Mode, c.OS) && validChannel(c.Channel) && (validArch(c.Arch) || c.Mode == "mobile" && c.Arch == "unknown") && profile.ValidVersion(c.Version) && (c.Nonce == "" || profile.ValidID.MatchString(c.Nonce))
 }
 
 // The accepted profile grammar has three numeric fields and optionally a
@@ -198,11 +198,15 @@ func (d Draft) Evaluate(project, device, subject string, c Context) Result {
 		out.Flags[f.Key] = f.Enabled && matches("flag:"+f.Key, f.Rules)
 	}
 	for _, ch := range d.Channels {
-		if c.Channel != ch.Channel || compare(ch.Version, c.Version) <= 0 || !matches("channel:"+ch.Channel, ch.Rules) {
+		if c.Channel != ch.Channel {
 			continue
 		}
 		for _, a := range ch.Artifacts {
 			if a.OS == c.OS && a.Arch == c.Arch {
+				if enabled, configured := out.Flags["updates"]; (configured && !enabled) || compare(ch.Version, c.Version) <= 0 || !matches("channel:"+ch.Channel, ch.Rules) {
+					out.Flags["updates"] = false
+					return out
+				}
 				out.Release = &Release{ch.Channel, ch.Version, ch.Notes, a.OS, a.Arch, a.URL, a.SHA}
 				break
 			}
