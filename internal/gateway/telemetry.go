@@ -198,11 +198,15 @@ func (h *Hub) collectFeedback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) profiles(w http.ResponseWriter, r *http.Request) {
+	view := chi.URLParam(r, "view")
+	if view == "devices" {
+		h.profileDevices(w, r)
+		return
+	}
 	p, ok := h.permittedProject(w, r)
 	if !ok {
 		return
 	}
-	view := chi.URLParam(r, "view")
 	if view != "summary" && view != "versions" && view != "toolchains" {
 		writeError(w, 404, "Not found")
 		return
@@ -223,6 +227,53 @@ func (h *Hub) profiles(w http.ResponseWriter, r *http.Request) {
 		days, _ = strconv.Atoi(q.Get("days"))
 	}
 	data, err := profile.Query(r.Context(), h.reader, p.ID, q.Get("deploymentMode"), view, days, p.gateway.reportNow())
+	if err != nil {
+		telemetryError(w, err)
+		return
+	}
+	writeJSON(w, 200, data)
+}
+
+func (h *Hub) profileDevices(w http.ResponseWriter, r *http.Request) {
+	if len(r.URL.RawQuery) > 1024 {
+		telemetryError(w, platform.ErrInvalidJSON)
+		return
+	}
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		telemetryError(w, platform.ErrInvalidJSON)
+		return
+	}
+	isAdmin := current(r).Project == ""
+	if !isAdmin {
+		for _, restricted := range []string{"scope", "departmentId", "includeSubtree", "userQuery", "binding"} {
+			if q.Has(restricted) {
+				writeError(w, 403, "Admin required")
+				return
+			}
+		}
+	}
+	var projectID string
+	now := h.now()
+	if q.Has("scope") {
+		if len(q["scope"]) != 1 || q.Get("scope") != "all" || len(r.Header.Values("X-Project-ID")) != 0 {
+			telemetryError(w, platform.ErrInvalidJSON)
+			return
+		}
+	} else {
+		p, ok := h.permittedProject(w, r)
+		if !ok {
+			return
+		}
+		projectID = p.ID
+		now = p.gateway.reportNow()
+	}
+	dq, err := profile.ParseDeviceQuery(q, projectID, isAdmin)
+	if err != nil {
+		telemetryError(w, err)
+		return
+	}
+	data, err := profile.QueryDevices(r.Context(), h.reader, dq, now)
 	if err != nil {
 		telemetryError(w, err)
 		return

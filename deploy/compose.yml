@@ -1,6 +1,6 @@
 services:
   error-hub:
-    image: zenmind-telemetry:${TELEMETRY_VERSION:-${ERROR_HUB_VERSION:?set TELEMETRY_VERSION}}
+    image: telemetry:${TELEMETRY_VERSION:-${ERROR_HUB_VERSION:?set TELEMETRY_VERSION}}
     container_name: error-hub
     pull_policy: never
     environment:

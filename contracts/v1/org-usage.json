@@ -1,0 +1,24 @@
+{
+  "batchId": "00000000000000000000000000000001",
+  "day": "2026-12-22",
+  "deploymentMode": "desktop_bundled",
+  "version": "0.6.2",
+  "desktopVersion": "0.6.2",
+  "os": "win32",
+  "osVersion": "10.0.26100",
+  "arch": "x64",
+  "supportedFeatures": [
+    "work-panel",
+    "kanban",
+    "browser-use",
+    "plugins",
+    "tunnel",
+    "agent-platform",
+    "conversation-share"
+  ],
+  "features": {
+    "work-panel": 5,
+    "kanban": 0,
+    "browser-use": 2
+  }
+}

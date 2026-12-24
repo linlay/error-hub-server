@@ -1,6 +1,6 @@
-# ZenMind Telemetry
+# Telemetry
 
-单机部署的异常监控、版本与工具链统计、用户反馈、按日使用汇总和签名灰度发布服务。ZenMind 是项目名称。管理台、数据表和接口均按项目隔离，不配置品牌。Go 程序内嵌 React 管理台，运行时只需要 SQLite 数据目录。
+单机部署的异常监控、版本与工具链统计、用户反馈、按日使用汇总和签名灰度发布服务。管理台、数据表和接口均按项目隔离，不配置品牌。Go 程序内嵌 React 管理台，运行时只需要 SQLite 数据目录。
 
 - 异常沿用 `POST /api/v1/events`，支持问题归组、版本筛选、趋势、样本和处理记录。
 - [环境画像](plans/02-api.md#环境画像)按项目汇总版本、系统、部署形态和工具链。上报端仅发送已检测到的版本。
@@ -11,7 +11,15 @@
 
 ## 第一次使用
 
-将本仓库与 [error-hub-website](https://github.com/linlay/error-hub-website) 克隆到同一个父目录。构建时从相邻的 `../error-hub-website` 读取管理台。以下命令在 `error-hub-server` 根目录执行。
+将本仓库与 [telemetry-website](https://github.com/linlay/error-hub-website) 克隆到同一个父目录。
+
+```sh
+mkdir -p telemetry && cd telemetry
+git clone git@github.com:linlay/error-hub-server.git telemetry-server
+git clone git@github.com:linlay/error-hub-website.git telemetry-website
+```
+
+构建时从相邻的 `../telemetry-website` 读取管理台。以下命令在 `telemetry-server` 根目录执行。
 
 **旧版升级提示**　请先停服、备份整个数据目录并保留旧程序。首次安装使用空的 `DATA_DIR`。从之前的部署升级时请先核对 `catalog.sqlite` 中的 `projects` 表和客户端协议。
 
@@ -23,11 +31,11 @@
 
 ```sh
 make build
-./bin/zenmind-telemetry
+./bin/telemetry
 ```
 
 1. 打开 [本机管理台](http://127.0.0.1:8188/)，账号为 `admin`。首次启动会在 `data/initial-password.txt` 写入随机密码，权限为 0600。仅在本机查看，改密后请移除该文件。改密会注销该账号的全部会话。
-2. 打开“项目管理”。默认有 `desktop`、`webclient`、`platform`、`mobile` 四个客户端项目，开发和生产使用不同的 ZenMind Telemetry 实例。
+2. 打开“项目管理”。默认有 `desktop`、`webclient`、`platform`、`mobile` 四个客户端项目，开发和生产使用不同的 Telemetry 实例。
 3. 在“接入说明”中查看上报地址和请求示例。Desktop 统一发送前三个项目的异常，参见 [Desktop 接入](plans/02-api.md#desktop-接入)。独立后端可另外创建 `service` 项目，将仅显示一次的令牌保存在服务端。
 4. 上报后点击“查看异常”，在详情里查看样本、调用位置和状态变化。需要分发查看权限时，可为成员创建限定在单个项目的只读账号。
 
@@ -85,7 +93,7 @@ make build
 | `TELEMETRY_SSO_PUBLIC_KEY` | 空 | RSA 公钥 PEM 文件路径，至少 2048 位。容器需只读挂载公钥 |
 | `TELEMETRY_SIGNING_KEY` | 空 | 用于 Ed25519 签名的 PKCS#8 PEM 私钥文件路径。留空可编辑和模拟，禁止签名发布、回滚和客户端拉取 |
 
-新版程序为 `bin/zenmind-telemetry`，`make build` 同时生成 `bin/error-hub` 兼容入口。旧变量 `ERROR_HUB_SSO_*`、`ERROR_HUB_PORT` 仍可用，新变量优先。端口变量仅用于 Compose，直接启动用 `ADDR`。
+新版程序为 `bin/telemetry`，`make build` 同时生成 `bin/error-hub` 兼容入口。旧变量 `ERROR_HUB_SSO_*`、`ERROR_HUB_PORT` 仍可用，新变量优先。端口变量仅用于 Compose，直接启动用 `ADDR`。
 
 三个 SSO 变量须一起配置。全部留空时，匿名和服务接收正常，客户端携带凭证会得到 401。Desktop 和 Mobile 的投递目标、身份校验与灰度公钥要求见[客户端接入](plans/02-api.md#desktop-接入)。
 
@@ -102,7 +110,7 @@ services:
     environment:
       TELEMETRY_SIGNING_KEY: /run/secrets/telemetry-signing.pem
     volumes:
-      - /etc/zenmind-telemetry/signing.pem:/run/secrets/telemetry-signing.pem:ro
+      - /etc/telemetry/signing.pem:/run/secrets/telemetry-signing.pem:ro
 ```
 
 3. 在“灰度测试”或“接入说明”复制 Base64 验签公钥，通过可信构建流程预置到接收端。新建开关默认 0%，例如选择 beta 和 macOS，设置 20%，填入最低版本 0.6.0 后保存。模拟时输入测试安装标识，放量比例从 20% 增至 50% 后原先命中的安装仍然命中。
@@ -121,7 +129,7 @@ docker compose exec error-hub cat /data/initial-password.txt
 ## 离线发布
 
 1. 本机执行 `make check` 和 `make release`。后者交叉编译 Linux amd64 程序并用本机 Docker 打包。`bin/release-<版本>/` 包含镜像压缩包、已填入镜像版本的 `compose.yml`、`projects.yml` 和 `SHA256SUMS`。镜像不包含项目配置或本地数据。
-2. 将这四个文件上传到服务器的独立暂存目录。执行 `sha256sum -c SHA256SUMS`，确认无误后执行 `docker load -i zenmind-telemetry-<版本>.tar.gz`。离线 Compose 固定使用命名卷 `error-hub-data` 和默认本机端口 `11966`。升级前核实正在使用的卷名并保留原 `.env`，切勿对有数据的卷执行 `down -v`。
+2. 将这四个文件上传到服务器的独立暂存目录。执行 `sha256sum -c SHA256SUMS`，确认无误后执行 `docker load -i telemetry-<版本>.tar.gz`。离线 Compose 固定使用命名卷 `error-hub-data` 和默认本机端口 `11966`。升级前核实正在使用的卷名并保留原 `.env`，切勿对有数据的卷执行 `down -v`。
 3. 升级前先停容器，将原配置和完整数据卷备份到权限受限的目录，保留旧镜像。把新版 Compose 放入部署目录。首次安装一并放入 `projects.yml`，后续升级先比对并合并服务器上的自定义内容。配置文件应允许容器用户 UID 10001 读取。
 4. 在部署目录执行 `docker compose up -d --no-build --wait`，检查 `/healthz` 和项目列表。以后修改项目文件后执行 `docker compose up -d --no-build --force-recreate --wait`，确保编辑器替换文件后挂载也更新。回退时使用原配置和旧镜像，若需要还原数据，请停机并另存当前卷后再恢复备份。
 
@@ -129,5 +137,5 @@ docker compose exec error-hub cat /data/initial-password.txt
 
 - `make run` 构建 React 管理台并嵌入 Go 二进制后启动。运行时不需要 Node.js。
 - `make test` 运行 Go 竞态测试和静态检查。`make check` 还会构建并运行真实浏览器回归。测试使用临时目录和独立端口。
-- macOS 优先使用已安装的 Chrome。也可以设置 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`，或在已安装依赖的 `error-hub-website` 中执行 `npx playwright install chromium`。
-- 分开调试时，在 `error-hub-server` 中执行 `go run ./cmd/error-hub` 启动 API。在另一个终端进入 `error-hub-website`，运行 `npm ci` 和 `npm run dev`。Vite 将请求转发至本机 8188。请使用独立的开发数据目录。
+- macOS 优先使用已安装的 Chrome。也可以设置 `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`，或在已安装依赖的 `telemetry-website` 中执行 `npx playwright install chromium`。
+- 分开调试时，在 `telemetry-server` 中执行 `go run ./cmd/error-hub` 启动 API。在另一个终端进入 `telemetry-website`，运行 `npm ci` 和 `npm run dev`。Vite 将请求转发至本机 8188。请使用独立的开发数据目录。

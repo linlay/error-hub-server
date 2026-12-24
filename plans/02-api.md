@@ -1,10 +1,10 @@
-# ZenMind Telemetry API v1
+# Telemetry API v1
 
 所有 `/api/v1/` 请求使用原始 Host 匹配接收白名单。外部接入请配置 `TELEMETRY_ALLOWED_HOSTS` 并透传原 Host，未授权的域名返回 `403`。
 
 ## 异常上报
 
-异常入口 `POST /api/v1/events`。发送单个未压缩的 `application/json` 对象，最多 32 KiB，不带查询参数。协议版本只由 URL 定义。开发和生产分别部署 ZenMind Telemetry，版本取异常发生时的组件版本。
+异常入口 `POST /api/v1/events`。发送单个未压缩的 `application/json` 对象，最多 32 KiB，不带查询参数。协议版本只由 URL 定义。开发和生产分别部署 Telemetry，版本取异常发生时的组件版本。
 
 | 请求头 | client | service |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ Desktop 和 Mobile 分别使用品牌环境包。下列域名仅供示例，生�
 
 ```json
 {
-  "brandId": "zenmind",
+  "brandId": "example",
   "environmentId": "example",
   "report": {
     "device": {"baseUrl": "https://profile.example.test/api/v1/"},

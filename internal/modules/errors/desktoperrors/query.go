@@ -61,9 +61,11 @@ type Detail struct {
 
 const joinEvents = " FROM desktop_error_event e JOIN desktop_error_issue i ON i.id = e.issue_id WHERE 1=1"
 
-func (s *Store) filters(q url.Values, page *Page) (string, []any, error) {
+func (s *Store) filters(q url.Values, page *Page, now time.Time) (string, []any, error) {
 	from := joinEvents
 	var args []any
+	var days int
+	var fromMs, toMs *int64
 	for key, values := range q {
 		if len(values) != 1 || values[0] == "" {
 			return "", nil, ErrInvalid
@@ -82,6 +84,24 @@ func (s *Store) filters(q url.Values, page *Page) (string, []any, error) {
 				page.Page = int(n)
 			} else {
 				page.PageSize = min(100, int(n))
+			}
+			continue
+		case "days":
+			n, err := strconv.Atoi(value)
+			if err != nil || (n != 1 && n != 7 && n != 30) {
+				return "", nil, ErrInvalid
+			}
+			days = n
+			continue
+		case "from", "to":
+			n, err := strconv.ParseInt(value, 10, 64)
+			if err != nil || n < 0 {
+				return "", nil, ErrInvalid
+			}
+			if key == "from" {
+				fromMs = &n
+			} else {
+				toMs = &n
 			}
 			continue
 		case "module", "status", "os", "severity":
@@ -132,6 +152,24 @@ func (s *Store) filters(q url.Values, page *Page) (string, []any, error) {
 		}
 		args = append(args, value)
 	}
+	if days != 0 && (fromMs != nil || toMs != nil) {
+		return "", nil, ErrInvalid
+	}
+	if fromMs != nil && toMs != nil && *fromMs >= *toMs {
+		return "", nil, ErrInvalid
+	}
+	if days != 0 {
+		from += " AND e.occurred_at >= ?"
+		args = append(args, now.UTC().AddDate(0, 0, -days).UnixMilli())
+	}
+	if fromMs != nil {
+		from += " AND e.occurred_at >= ?"
+		args = append(args, *fromMs)
+	}
+	if toMs != nil {
+		from += " AND e.occurred_at < ?"
+		args = append(args, *toMs)
+	}
 	return from, args, nil
 }
 
@@ -172,7 +210,7 @@ func issues(ctx context.Context, tx *sql.Tx, from string, args []any, limit int,
 
 func (s *Store) List(ctx context.Context, q url.Values, now time.Time) (*Page, error) {
 	result := &Page{Page: 1, PageSize: 20, Trend: []Day{}}
-	from, args, err := s.filters(q, result)
+	from, args, err := s.filters(q, result, now)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +263,7 @@ func (s *Store) Detail(ctx context.Context, id string, q url.Values, now time.Ti
 	if !idPattern.MatchString(id) {
 		return nil, ErrNotFound
 	}
-	from, args, err := s.filters(q, nil)
+	from, args, err := s.filters(q, nil, now)
 	if err != nil {
 		return nil, err
 	}
@@ -360,7 +398,7 @@ func (s *Store) Accounts(ctx context.Context, id string, q url.Values, now time.
 		return nil, ErrInvalid
 	}
 	page := Page{Page: 1, PageSize: 20}
-	from, args, err := s.filters(q, &page)
+	from, args, err := s.filters(q, &page, now)
 	if err != nil {
 		return nil, err
 	}

@@ -208,6 +208,10 @@ func Save(ctx context.Context, db *sql.DB, project, device string, r Report, now
 	if err != nil {
 		return err
 	}
+	if _, err = tx.Exec(`INSERT OR IGNORE INTO client_profile_version_seen(project_id,day,version,device_hash) VALUES(?,?,?,?)`,
+		project, day, r.Version, digest[:]); err != nil {
+		return err
+	}
 	if exists && time.UnixMilli(last).UTC().Format(time.DateOnly) == day {
 		if previous.Mode == r.Mode && previous.Version == r.Version && previous.OS == r.OS {
 			return tx.Commit()

@@ -3,8 +3,8 @@ services:
     build:
       context: .
       additional_contexts:
-        website: ../error-hub-website
-    image: zenmind-telemetry:0.2.0
+        website: ../telemetry-website
+    image: telemetry:0.2.0
     environment:
       PROJECTS_FILE: /etc/error-hub/projects.yml
       TELEMETRY_SSO_ISSUER: ${TELEMETRY_SSO_ISSUER-${ERROR_HUB_SSO_ISSUER:-}}

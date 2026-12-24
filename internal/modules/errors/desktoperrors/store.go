@@ -232,6 +232,79 @@ func (s *Store) VersionQuality(ctx context.Context, version string, since time.T
 	return
 }
 
+type ErrorVersionStats struct {
+	Version               string
+	Events                int
+	AffectedInstallations int
+}
+
+type ErrorVersionReport struct {
+	Versions              []ErrorVersionStats
+	TotalEvents           int
+	AffectedInstallations int
+	EarliestRetainedAt    *int64
+	LatestRetainedAt      *int64
+	RetainedEvents        int
+	Truncated             bool
+}
+
+// VersionQualitySummary aggregates retained events per version and deduplicated
+// installations over [fromMs, toMs), flagging whether retention or capacity pruning occurred.
+func (s *Store) VersionQualitySummary(ctx context.Context, fromMs, toMs int64, now time.Time) (ErrorVersionReport, error) {
+	if err := s.expire(ctx, now); err != nil {
+		return ErrorVersionReport{}, err
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return ErrorVersionReport{}, err
+	}
+	defer tx.Rollback()
+
+	out := ErrorVersionReport{Versions: []ErrorVersionStats{}}
+	var minTs, maxTs sql.NullInt64
+	if err = tx.QueryRowContext(ctx, "SELECT count(*), min(occurred_at), max(occurred_at) FROM desktop_error_event").Scan(&out.RetainedEvents, &minTs, &maxTs); err != nil {
+		return ErrorVersionReport{}, err
+	}
+	if minTs.Valid {
+		v := minTs.Int64
+		out.EarliestRetainedAt = &v
+	}
+	if maxTs.Valid {
+		v := maxTs.Int64
+		out.LatestRetainedAt = &v
+	}
+	if err = tx.QueryRowContext(ctx, "SELECT count(*), count(DISTINCT device_hash) FROM desktop_error_event WHERE occurred_at >= ? AND occurred_at < ?", fromMs, toMs).Scan(&out.TotalEvents, &out.AffectedInstallations); err != nil {
+		return ErrorVersionReport{}, err
+	}
+
+	rows, err := tx.QueryContext(ctx, "SELECT version, count(*), count(DISTINCT device_hash) FROM desktop_error_event WHERE occurred_at >= ? AND occurred_at < ? GROUP BY version", fromMs, toMs)
+	if err != nil {
+		return ErrorVersionReport{}, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row ErrorVersionStats
+		if err = rows.Scan(&row.Version, &row.Events, &row.AffectedInstallations); err != nil {
+			return ErrorVersionReport{}, err
+		}
+		out.Versions = append(out.Versions, row)
+	}
+	if err = rows.Err(); err != nil {
+		return ErrorVersionReport{}, err
+	}
+
+	fromDay := time.UnixMilli(fromMs).UTC().Format(time.DateOnly)
+	toDay := time.UnixMilli(toMs - 1).UTC().Format(time.DateOnly)
+	var dailySum int
+	if err = tx.QueryRowContext(ctx, "SELECT coalesce(sum(total),0) FROM daily WHERE day BETWEEN ? AND ?", fromDay, toDay).Scan(&dailySum); err != nil {
+		return ErrorVersionReport{}, err
+	}
+	if dailySum > out.TotalEvents || out.RetainedEvents >= maxEvents || fromMs < now.UTC().Add(-retention).UnixMilli() {
+		out.Truncated = true
+	}
+	return out, nil
+}
+
 func (s *Store) OpenFatal(ctx context.Context) (int, error) {
 	var n int
 	err := s.db.QueryRowContext(ctx, "SELECT count(DISTINCT e.issue_id) FROM desktop_error_event e JOIN desktop_error_issue i ON e.issue_id=i.id WHERE e.severity='fatal' AND i.status!='resolved'").Scan(&n)

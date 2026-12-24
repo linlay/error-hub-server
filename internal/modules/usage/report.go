@@ -2,27 +2,38 @@
 package usage
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/linlay/error-hub-server/internal/modules/profile"
 	"github.com/linlay/error-hub-server/internal/platform"
 )
 
 const (
-	maxCount = 1_000_000
-	tools    = "shell file browser mcp skill"
-	stages   = "check-update download apply-update"
-	latency  = "<1s 1-5s 5-30s >30s"
+	maxCount           = 1_000_000
+	maxStartupVersions = 16
+	tools              = "shell file browser mcp skill"
+	stages             = "check-update download apply-update"
+	latency            = "<1s 1-5s 5-30s >30s"
 )
 
+type StartupCount struct {
+	Version  string
+	Attempts int
+	Ready    int
+}
+
 type Report struct {
-	Day     string
-	Mode    string
-	Version string
-	OS      string
-	metrics []metric
+	Day      string
+	Mode     string
+	Version  string
+	OS       string
+	metrics  []metric
+	Startups []StartupCount
 }
 
 type metric struct {
@@ -83,15 +94,61 @@ func (r *Report) outcomes(raw json.RawMessage, kind, keys string) error {
 	return nil
 }
 
+func parseStartupByVersion(raw json.RawMessage) ([]StartupCount, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if !utf8.Valid(raw) {
+		return nil, platform.ErrInvalidJSON
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return nil, platform.ErrInvalidJSON
+	}
+	seen := map[string]struct{}{}
+	out := []StartupCount{}
+	for dec.More() {
+		tok, err := dec.Token()
+		ver, ok := tok.(string)
+		if err != nil || !ok || !profile.ValidVersion(ver) {
+			return nil, platform.ErrInvalidJSON
+		}
+		if _, dup := seen[ver]; dup || len(seen) >= maxStartupVersions {
+			return nil, platform.ErrInvalidJSON
+		}
+		seen[ver] = struct{}{}
+		var val json.RawMessage
+		if dec.Decode(&val) != nil || string(val) == "null" {
+			return nil, platform.ErrInvalidJSON
+		}
+		var pair struct {
+			Attempts, Ready *int
+		}
+		if platform.ExactObject(val, "attempts ready", &pair) != nil ||
+			pair.Attempts == nil || pair.Ready == nil ||
+			!validCount(*pair.Attempts) || !validCount(*pair.Ready) || *pair.Ready > *pair.Attempts {
+			return nil, platform.ErrInvalidJSON
+		}
+		out = append(out, StartupCount{Version: ver, Attempts: *pair.Attempts, Ready: *pair.Ready})
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, platform.ErrInvalidJSON
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, platform.ErrInvalidJSON
+	}
+	return out, nil
+}
+
 // Parse validates every nested object before any database work. Only the
 // seven completed UTC days still covered by deduplication can be accepted.
 func Parse(raw []byte, now time.Time) (Report, error) {
 	var w struct {
 		Day, DeploymentMode, Version, OS, DurationBucket string
 		Launches                                         *int
-		Modules, Tools, Funnel                           json.RawMessage
+		Modules, Tools, Funnel, StartupByVersion         json.RawMessage
 	}
-	if platform.ExactObject(raw, "day deploymentMode version os launches durationBucket modules tools funnel", &w) != nil ||
+	if platform.ExactObject(raw, "day deploymentMode version os launches durationBucket modules tools funnel startupByVersion", &w) != nil ||
 		!profile.ValidDeployment(w.DeploymentMode, w.OS) || !profile.ValidVersion(w.Version) ||
 		w.Launches == nil || !validCount(*w.Launches) || !slices.Contains([]string{"<5m", "5-30m", "30m-2h", ">2h"}, w.DurationBucket) {
 		return Report{}, platform.ErrInvalidJSON
@@ -120,6 +177,9 @@ func Parse(raw []byte, now time.Time) (Report, error) {
 		return Report{}, err
 	}
 	if err = r.outcomes(w.Funnel, "funnel", stages); err != nil {
+		return Report{}, err
+	}
+	if r.Startups, err = parseStartupByVersion(w.StartupByVersion); err != nil {
 		return Report{}, err
 	}
 	return r, nil

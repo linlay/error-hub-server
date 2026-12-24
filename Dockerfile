@@ -14,17 +14,17 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY ui/ ./ui/
 COPY --from=web /web/dist ./ui/dist
-RUN CGO_ENABLED=0 go build -trimpath -tags embed_ui -o /zenmind-telemetry ./cmd/error-hub
+RUN CGO_ENABLED=0 go build -trimpath -tags embed_ui -o /telemetry ./cmd/error-hub
 
 FROM alpine:3.23 AS runtime
 RUN adduser -D -u 10001 hub && mkdir /data && chown hub /data && chmod 700 /data
 USER hub
 ENV ADDR=:8188 DATA_DIR=/data
 EXPOSE 8188
-ENTRYPOINT ["/usr/local/bin/zenmind-telemetry"]
+ENTRYPOINT ["/usr/local/bin/telemetry"]
 
 FROM runtime AS packaged
-COPY zenmind-telemetry /usr/local/bin/zenmind-telemetry
+COPY telemetry /usr/local/bin/telemetry
 
 FROM runtime
-COPY --from=build /zenmind-telemetry /usr/local/bin/zenmind-telemetry
+COPY --from=build /telemetry /usr/local/bin/telemetry

@@ -1,4 +1,4 @@
-// Package gateway serves the ZenMind Telemetry console and project-scoped collectors.
+// Package gateway serves the Telemetry console and project-scoped collectors.
 package gateway
 
 import (
@@ -38,10 +38,10 @@ type Config struct {
 	SSOPublicKey                     *rsa.PublicKey
 }
 type Gateway struct {
-	desktopErrors                                                      *desktoperrors.Store
-	reportLimit, profileLimit, feedbackLimit, usageLimit, rolloutLimit reportLimiter
-	reportNow                                                          func() time.Time
-	proxies                                                            []string
+	desktopErrors                                                                                   *desktoperrors.Store
+	reportLimit, profileLimit, feedbackLimit, usageLimit, rolloutLimit, bindingLimit, orgUsageLimit reportLimiter
+	reportNow                                                                                       func() time.Time
+	proxies                                                                                         []string
 }
 type Project struct {
 	ID           string `json:"id"`
@@ -62,6 +62,14 @@ type Hub struct {
 
 	rollout    *rollout.Manager
 	loginLimit loginLimiter
+	clock      func() time.Time
+}
+
+func (h *Hub) now() time.Time {
+	if h.clock != nil {
+		return h.clock()
+	}
+	return time.Now()
 }
 
 func Open(cfg Config) (*Hub, error) {
@@ -220,6 +228,9 @@ func (h *Hub) Handler() http.Handler {
 	r.Post("/api/v1/usage", h.collectUsage)
 	r.Post("/api/v1/rollout", h.pullRollout)
 	r.Post("/api/v1/feedback", h.collectFeedback)
+	r.Post("/api/v1/org/binding", h.collectOrgBinding)
+	r.Delete("/api/v1/org/binding", h.collectOrgBinding)
+	r.Post("/api/v1/org/usage", h.collectOrgUsage)
 	r.Post("/admin/auth/login", h.login)
 	r.Group(func(r chi.Router) {
 		r.Use(h.auth)
@@ -234,7 +245,14 @@ func (h *Hub) Handler() http.Handler {
 		r.Delete("/admin/rollout/{view}", h.manageRollout)
 		r.Post("/admin/rollout/{view}", h.manageRollout)
 		r.Get("/admin/profiles/{view}", h.profiles)
+		r.Get("/admin/versions/quality", h.versionQuality)
 		r.Get("/admin/usage/{view}", h.usage)
+		r.Get("/admin/org/departments", h.adminOrgDepartments)
+		r.Post("/admin/org/import", h.adminOrgImport)
+		r.Get("/admin/org/users", h.adminOrgUsers)
+		r.Get("/admin/org/users/{id}", h.adminOrgUserDetail)
+		r.Delete("/admin/org/bindings/{project}/{deviceId}", h.adminOrgRevokeBinding)
+		r.Get("/admin/org/usage/{view}", h.adminOrgUsage)
 		r.Get("/admin/feedback", h.feedback)
 		r.Get("/admin/feedback/{id}", h.feedback)
 		r.Get("/admin/feedback/{id}/history", h.feedback)

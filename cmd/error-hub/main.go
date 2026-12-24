@@ -100,7 +100,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("ZenMind Telemetry listening at %s", ln.Addr())
+	log.Printf("Telemetry listening at %s", ln.Addr())
 	if err := server.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

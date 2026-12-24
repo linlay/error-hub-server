@@ -1,10 +1,10 @@
-# ZenMind Telemetry 升级整体规划
+# Telemetry 升级整体规划
 
-将现有 `Error Hub` 平滑升级为 **`zenmind-telemetry`（ZenMind Telemetry）**——面向研发与产品运营团队的、克制透明的**全端质量观测、用户反馈与灰度发布平台**。
+将现有 `Error Hub` 平滑升级为 **`telemetry`（Telemetry）**——面向研发与产品运营团队的、克制透明的**全端质量观测、用户反馈与灰度发布平台**。
 
-ZenMind 是固定项目名。所有部署使用同一名称和协议，项目及环境负责数据隔离。没有品牌选择、品牌字段或按品牌划分的数据库。
+所有部署使用统一名称和协议，项目及环境负责数据隔离。没有品牌选择、品牌字段或按品牌划分的数据库。
 
-**实施进度** · 本仓库与 [error-hub-website](https://github.com/linlay/error-hub-website) 已实现 Phase 0 至 Phase 3 的 Telemetry 接收服务、管理台、签名发布和自动化回归。保留合仓版本的项目异常库结构。旧分仓版本的升级约束见[第一次使用](../README.md#第一次使用)。Desktop 的采集、授权和配置切换，以及 Transit Hub 的退场由相关仓库独立处理。接入时以 [API v1](02-api.md)、[主库容量](../README.md#主库写入与容量) 和[签名配置](../README.md#启用灰度发布)为准。
+**实施进度** · 本仓库与 [telemetry-website](https://github.com/linlay/error-hub-website) 已实现 Phase 0 至 Phase 3 的 Telemetry 接收服务、管理台、签名发布和自动化回归。保留合仓版本的项目异常库结构。旧分仓版本的升级约束见[第一次使用](../README.md#第一次使用)。Desktop 的采集、授权和配置切换，以及 Transit Hub 的退场由相关仓库独立处理。接入时以 [API v1](02-api.md)、[主库容量](../README.md#主库写入与容量) 和[签名配置](../README.md#启用灰度发布)为准。
 
 ---
 
@@ -102,12 +102,12 @@ ZenMind 是固定项目名。所有部署使用同一名称和协议，项目及
 ```mermaid
 flowchart LR
   subgraph Clients["多端客户端与云端实例"]
-    Desktop["ZenMind Desktop<br/>(主壳 + WebClient + Platform)"]
+    Desktop["Desktop 客户端<br/>(主壳 + WebClient + Platform)"]
     Cloud["独立云端部署<br/>(Linux Platform / WebClient)"]
     Mobile["Mobile 客户端"]
   end
 
-  subgraph Hub["ZenMind Telemetry（单二进制 Go + 嵌入 React UI）"]
+  subgraph Hub["Telemetry（单二进制 Go + 嵌入 React UI）"]
     GW["HTTP 网关层<br/>(限流 / 白名单校验 / SSO 验签 / 签名)"]
     ModErr["Errors 模块<br/>(原 Error Hub)"]
     ModProf["Profile 模块<br/>(版本与工具链)"]
@@ -158,7 +158,7 @@ Phase 0 至 Phase 3 的完整建表语句以 [catalog.sql](../internal/store/sch
 
 设备并发上报仍会形成短时写入高峰。异常上报、页面浏览、会话验证和重复上报不会更新主库的访问时间。反馈正文和联系方式只允许管理员查看。
 
-### 3.4 后端代码模块化演进（`error-hub-server`）
+### 3.4 后端代码模块化演进（`telemetry-server`）
 
 ```text
 internal/
@@ -283,14 +283,14 @@ internal/
 
 升级保留已有部署和调用入口。
 
-1. **展示与产品名**：管理台标题、文档与发布包对外统一为 **ZenMind Telemetry**（`zenmind-telemetry`）。
+1. **展示与产品名**：管理台标题、文档与发布包对外统一为 **Telemetry**（`telemetry`）。
 2. **环境变量平滑兼容**：
    - 已支持 `TELEMETRY_SSO_*`、`TELEMETRY_SIGNING_KEY` 和 Compose 的 `TELEMETRY_PORT`。
    - 启动时兼容读取旧环境变量（`ERROR_HUB_SSO_*`、`ERROR_HUB_PORT`），新旧同时配置时以新变量优先，不破坏老 Compose 与 `.env`。
 3. **数据目录与接口兼容**：
    - 继续使用现有 `DATA_DIR` 与 `catalog.sqlite` + `<projectId>.sqlite`，升级时仅在 `catalog.sqlite` 内 `CREATE TABLE IF NOT EXISTS` 新增表并开启 WAL。
    - `POST /api/v1/events` 与既有 `/admin/issues/*` 路由和响应格式保持 100% 向后兼容。
-4. **目录与兼容入口**：项目目录由维护者最后手动调整。保留现有 Go Module、Compose 服务标识、原卷名与登录 Cookie。新二进制、镜像、离线压缩包均使用 `zenmind-telemetry`，旧命令 `bin/error-hub` 继续可用。
+4. **目录与兼容入口**：两个独立仓库放在 `telemetry/` 下。保留现有 Go Module、Compose 服务标识、原卷名与登录 Cookie。新二进制、镜像、离线压缩包均使用 `telemetry`，旧命令 `bin/error-hub` 继续可用。
 
 ---
 
@@ -302,7 +302,7 @@ internal/
 - **主要工作**：
   - 启用 `catalog.sqlite` WAL 模式并新增 `audit_log` 表。
   - 后端重组为 `internal/platform` + `internal/modules/errors`，零逻辑改动平移原 Error Hub 代码。
-  - 前端重构为多域侧边栏骨架，固定项目名称为 **ZenMind Telemetry**，完整保留既有 4 套主题与中英文。
+  - 前端重构为多域侧边栏骨架，固定项目名称为 **Telemetry**，完整保留既有 4 套主题与中英文。
   - 补齐 `contracts/v1/` 契约样例文件（`profile.json`、`feedback.json`、`usage.json`、`rollout.json`）。
 - **验收标准**：`make check`（Go `-race` 单元测试、`go vet`、Playwright 真实浏览器回归）100% 通过；合仓版本旧库在备份副本上完成启动、历史查询、新事件写入、去重、权限和重启验证。不兼容的独立分仓项目表应在启动时明确报错。
 

@@ -53,5 +53,24 @@ func Save(ctx context.Context, db *sql.DB, project, device string, r Report) err
 	if err != nil {
 		return err
 	}
+	for _, sc := range r.Startups {
+		var startupGroups int
+		var exists bool
+		err = tx.QueryRow(`SELECT count(*), count(*) FILTER(WHERE deployment_mode=? AND version=? AND os=?)>0
+ FROM usage_startup_daily WHERE project_id=? AND day=?`, r.Mode, sc.Version, r.OS, project, r.Day).Scan(&startupGroups, &exists)
+		if err != nil {
+			return err
+		}
+		if startupGroups >= MaxGroups && !exists {
+			return profile.ErrCapacity
+		}
+		_, err = tx.Exec(`INSERT INTO usage_startup_daily(project_id,day,deployment_mode,version,os,attempts,ready,samples)
+ VALUES(?,?,?,?,?,?,?,1)
+ ON CONFLICT DO UPDATE SET attempts=attempts+excluded.attempts, ready=ready+excluded.ready, samples=samples+1`,
+			project, r.Day, r.Mode, sc.Version, r.OS, sc.Attempts, sc.Ready)
+		if err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }

@@ -93,6 +93,9 @@ func initCatalog(db *sql.DB) error {
 			return err
 		}
 	}
+	if _, err = tx.Exec("INSERT OR IGNORE INTO catalog_meta(key,value) VALUES('version_history_since', date('now'))"); err != nil {
+		return err
+	}
 	if version == 0 {
 		if _, err = tx.Exec("PRAGMA user_version=1"); err != nil {
 			return err
@@ -110,10 +113,16 @@ func CleanCatalog(ctx context.Context, db *sql.DB, now time.Time) error {
 		{"DELETE FROM sessions WHERE expires<=?", now.Unix()},
 		{"DELETE FROM audit_log WHERE at<=?", now.AddDate(0, 0, -180).UnixMilli()},
 		{"DELETE FROM client_profile WHERE last_seen<=?", now.AddDate(0, 0, -90).UnixMilli()},
+		{"DELETE FROM client_profile_version_seen WHERE day<?", now.AddDate(0, 0, -90).Format(time.DateOnly)},
 		{"DELETE FROM client_profile_daily WHERE day<?", now.AddDate(0, 0, -179).Format(time.DateOnly)},
 		{"DELETE FROM usage_device_dedup WHERE day<?", now.AddDate(0, 0, -7).Format(time.DateOnly)},
 		{"DELETE FROM usage_daily WHERE day<?", now.AddDate(0, 0, -180).Format(time.DateOnly)},
+		{"DELETE FROM usage_startup_daily WHERE day<?", now.AddDate(0, 0, -180).Format(time.DateOnly)},
 		{"DELETE FROM feedback WHERE created_at<=?", now.AddDate(0, 0, -180).UnixMilli()},
+		{"DELETE FROM installation_binding WHERE unbound_at IS NOT NULL AND unbound_at<=?", now.AddDate(0, 0, -180).UnixMilli()},
+		{"DELETE FROM org_usage_batch WHERE day<?", now.AddDate(0, 0, -180).Format(time.DateOnly)},
+		{"DELETE FROM org_usage_report WHERE day<?", now.AddDate(0, 0, -180).Format(time.DateOnly)},
+		{"DELETE FROM org_usage_daily WHERE day<?", now.AddDate(0, 0, -180).Format(time.DateOnly)},
 	} {
 		if _, err := db.ExecContext(ctx, job.query, job.cutoff); err != nil {
 			return err

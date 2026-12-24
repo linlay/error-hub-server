@@ -1,4 +1,4 @@
-# ZenMind Telemetry v1 架构与迁移记录
+# Telemetry v1 架构与迁移记录
 
 当前已接入环境画像、反馈、按日使用汇总、签名灰度发布与管理审计，主库保留策略见[运行说明](../README.md#主库写入与容量)。下文记录原异常模块架构及迁移来源，异常模块现位于 `internal/modules/errors`。
 
@@ -32,7 +32,7 @@
 
 ## 项目与账号
 
-默认客户端项目按组件隔离，环境通过不同的 ZenMind Telemetry 地址隔离。Desktop 按异常来源分别投递到 `desktop`、`webclient` 和 `platform`，不传宿主字段。Mobile 使用 `mobile`。受控后端使用独立的 `service` 项目。产品版本和协议版本独立演进。
+默认客户端项目按组件隔离，环境通过不同的 Telemetry 地址隔离。Desktop 按异常来源分别投递到 `desktop`、`webclient` 和 `platform`，不传宿主字段。Mobile 使用 `mobile`。受控后端使用独立的 `service` 项目。产品版本和协议版本独立演进。
 
 每个项目数据库按已验证的签发者和主体唯一识别账号，随机生成本项目的 `accountRef`。主体和最新展示名保存在 `report_account`，每条认证事件保留当次姓名快照。最后一条相关明细被删除时同步移除账号。数据库和备份含可识别信息，需要限制文件访问并管理备份保留期限。签名只证明凭证关联的账号，无法证明上报程序为官方安装包。
 
