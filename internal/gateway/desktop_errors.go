@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"database/sql"
 	"errors"
 	"hash/maphash"
 	"io"
@@ -8,12 +9,14 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/linlay/error-hub-server/internal/modules/errors/desktoperrors"
+	"github.com/linlay/error-hub-server/internal/modules/profile"
 )
 
 // The global budget bounds the number of keys even with many spoofed sources.
@@ -82,7 +85,7 @@ func desktopBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, b
 	return data, true
 }
 
-func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, client, admin bool) {
+func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, reader *sql.DB, project string, client, admin bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodPut {
 		if err := http.NewCrossOriginProtection().Check(r); err != nil {
@@ -126,7 +129,22 @@ func (s *Gateway) adminDesktopErrors(w http.ResponseWriter, r *http.Request, cli
 		var detail *desktoperrors.Detail
 		detail, err = s.desktopErrors.Detail(r.Context(), id, q, s.reportNow(), admin && client)
 		if err == nil {
-
+			var refs []string
+			for _, e := range detail.Events {
+				if e.DeviceRef != "" && !slices.Contains(refs, e.DeviceRef) {
+					refs = append(refs, e.DeviceRef)
+				}
+			}
+			if project == "webclient" || project == "platform" {
+				project = "desktop"
+			}
+			if profiles, lerr := profile.Lookup(r.Context(), reader, project, refs); lerr == nil {
+				for i := range detail.Events {
+					if snap, ok := profiles[detail.Events[i].DeviceRef]; ok {
+						detail.Events[i].OSVersion, detail.Events[i].Hardware = snap.OSVersion, snap.Hardware
+					}
+				}
+			}
 			response = detail
 		}
 	}

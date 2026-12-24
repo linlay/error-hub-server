@@ -56,26 +56,29 @@ type Frame struct {
 
 // Event is the only projection exposed in Admin. Device IDs are input-only.
 type Event struct {
-	DeploymentMode string   `json:"deploymentMode,omitempty"`
-	Message        string   `json:"message,omitempty"`
-	AuthMode       string   `json:"authMode"`
-	Account        *Account `json:"account,omitempty"`
-	EventID        string   `json:"eventId"`
-	OccurredAt     int64    `json:"occurredAt"`
-	Version        string   `json:"version"`
-	BuildID        string   `json:"buildId,omitempty"`
-	Host           string   `json:"host,omitempty"`
-	HostVersion    string   `json:"hostVersion,omitempty"`
-	OS             string   `json:"os"`
-	Arch           string   `json:"arch"`
-	Process        string   `json:"process,omitempty"`
-	Module         string   `json:"module"`
-	Action         string   `json:"action"`
-	Code           string   `json:"code"`
-	Severity       string   `json:"severity"`
-	ErrorType      string   `json:"errorType"`
-	Frames         []Frame  `json:"frames"`
-	Breadcrumbs    []string `json:"breadcrumbs"`
+	DeploymentMode string           `json:"deploymentMode,omitempty"`
+	Message        string           `json:"message,omitempty"`
+	AuthMode       string           `json:"authMode"`
+	Account        *Account         `json:"account,omitempty"`
+	EventID        string           `json:"eventId"`
+	OccurredAt     int64            `json:"occurredAt"`
+	Version        string           `json:"version"`
+	BuildID        string           `json:"buildId,omitempty"`
+	Host           string           `json:"host,omitempty"`
+	HostVersion    string           `json:"hostVersion,omitempty"`
+	OS             string           `json:"os"`
+	Arch           string           `json:"arch"`
+	Process        string           `json:"process,omitempty"`
+	Module         string           `json:"module"`
+	Action         string           `json:"action"`
+	Code           string           `json:"code"`
+	Severity       string           `json:"severity"`
+	ErrorType      string           `json:"errorType"`
+	Frames         []Frame          `json:"frames"`
+	Breadcrumbs    []string         `json:"breadcrumbs"`
+	DeviceRef      string           `json:"deviceRef,omitempty"`
+	OSVersion      string           `json:"osVersion,omitempty"`
+	Hardware       profile.Hardware `json:"hardware,omitempty"`
 }
 
 type Report struct {
