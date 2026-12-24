@@ -84,14 +84,19 @@ func initCatalog(db *sql.DB) error {
 	if _, err = tx.Exec(catalogSQL); err != nil {
 		return err
 	}
-	var hardware bool
-	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('client_profile') WHERE name='hardware')").Scan(&hardware); err != nil {
-		return err
-	}
-	if !hardware {
-		if _, err = tx.Exec("ALTER TABLE client_profile ADD COLUMN hardware TEXT NOT NULL DEFAULT '{}'"); err != nil {
+	for _, col := range [][2]string{{"hardware", "'{}'"}, {"device_ref", "''"}} {
+		var ok bool
+		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('client_profile') WHERE name=?)", col[0]).Scan(&ok); err != nil {
 			return err
 		}
+		if !ok {
+			if _, err = tx.Exec("ALTER TABLE client_profile ADD COLUMN " + col[0] + " TEXT NOT NULL DEFAULT " + col[1]); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err = tx.Exec("CREATE INDEX IF NOT EXISTS client_profile_by_ref ON client_profile(project_id,device_ref)"); err != nil {
+		return err
 	}
 	if _, err = tx.Exec("INSERT OR IGNORE INTO catalog_meta(key,value) VALUES('version_history_since', date('now'))"); err != nil {
 		return err

@@ -3,6 +3,7 @@ package desktoperrors
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"github.com/linlay/error-hub-server/internal/modules/profile"
 	"net/url"
@@ -147,6 +148,14 @@ func (s *Store) filters(q url.Values, page *Page, now time.Time) (string, []any,
 				return "", nil, ErrInvalid
 			}
 			from += " AND e.event_id = ?"
+		case "deviceRef":
+			digest, err := hex.DecodeString(value)
+			if len(value) != 64 || strings.ToLower(value) != value || err != nil {
+				return "", nil, ErrInvalid
+			}
+			from += " AND e.device_hash = ?"
+			args = append(args, digest)
+			continue
 		default:
 			return "", nil, ErrInvalid
 		}
@@ -285,7 +294,7 @@ func (s *Store) Detail(ctx context.Context, id string, q url.Values, now time.Ti
 		return nil, ErrNotFound
 	}
 	result := &Detail{Issue: items[0]}
-	projection := "e.detail"
+	projection := "e.detail,lower(hex(e.device_hash))"
 	if viewAccounts {
 		projection += ",a.ref,a.subject,json_extract(e.detail,'$.account.name')"
 		from = strings.Replace(from, " WHERE 1=1", " LEFT JOIN report_account a ON a.ref=e.account_ref WHERE 1=1", 1)
@@ -298,8 +307,9 @@ func (s *Store) Detail(ctx context.Context, id string, q url.Values, now time.Ti
 	for rows.Next() {
 		var detail []byte
 		var event Event
+		var deviceRef string
 		var ref, subject, name sql.NullString
-		fields := []any{&detail}
+		fields := []any{&detail, &deviceRef}
 		if viewAccounts {
 			fields = append(fields, &ref, &subject, &name)
 		}
@@ -309,6 +319,7 @@ func (s *Store) Detail(ctx context.Context, id string, q url.Values, now time.Ti
 		if err := json.Unmarshal(detail, &event); err != nil {
 			return nil, err
 		}
+		event.DeviceRef = deviceRef
 		event.Account = nil
 		if ref.Valid {
 			event.Account = &Account{Ref: ref.String, Subject: subject.String, Name: name.String}

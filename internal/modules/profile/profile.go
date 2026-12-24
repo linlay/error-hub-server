@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -157,6 +158,8 @@ const MaxDailyGroups = 1024
 // 24-hour window. Retries never refresh last_seen or inflate daily counts.
 func Save(ctx context.Context, db *sql.DB, project, device string, r Report, now time.Time) error {
 	digest := sha256.Sum256([]byte(project + "\x00" + device))
+	refSum := sha256.Sum256([]byte(device))
+	ref := hex.EncodeToString(refSum[:])
 	components, _ := json.Marshal(r.Components)
 	tools, _ := json.Marshal(r.Toolchains)
 	hardware := []byte("{}")
@@ -198,13 +201,13 @@ func Save(ctx context.Context, db *sql.DB, project, device string, r Report, now
 		}
 		refreshed = true
 	}
-	_, err = tx.Exec(`INSERT INTO client_profile(project_id,device_hash,deployment_mode,channel,version,os,os_version,arch,component_versions,toolchains,hardware,first_seen,last_seen,window_start,refreshed)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = tx.Exec(`INSERT INTO client_profile(project_id,device_hash,device_ref,deployment_mode,channel,version,os,os_version,arch,component_versions,toolchains,hardware,first_seen,last_seen,window_start,refreshed)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
  ON CONFLICT(project_id,device_hash) DO UPDATE SET
- deployment_mode=excluded.deployment_mode,channel=excluded.channel,version=excluded.version,os=excluded.os,os_version=excluded.os_version,
+ device_ref=excluded.device_ref,deployment_mode=excluded.deployment_mode,channel=excluded.channel,version=excluded.version,os=excluded.os,os_version=excluded.os_version,
  arch=excluded.arch,component_versions=excluded.component_versions,toolchains=excluded.toolchains,hardware=excluded.hardware,
  last_seen=excluded.last_seen,window_start=excluded.window_start,refreshed=excluded.refreshed`,
-		project, digest[:], r.Mode, r.Channel, r.Version, r.OS, r.OSVersion, r.Arch, string(components), string(tools), string(hardware), stamp, stamp, start, refreshed)
+		project, digest[:], ref, r.Mode, r.Channel, r.Version, r.OS, r.OSVersion, r.Arch, string(components), string(tools), string(hardware), stamp, stamp, start, refreshed)
 	if err != nil {
 		return err
 	}
@@ -247,6 +250,33 @@ func Save(ctx context.Context, db *sql.DB, project, device string, r Report, now
 		}
 	}
 	return tx.Commit()
+}
+
+func Lookup(ctx context.Context, db *sql.DB, project string, refs []string) (map[string]Snapshot, error) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 1, 1+len(refs))
+	args[0] = project
+	for _, r := range refs {
+		args = append(args, r)
+	}
+	rows, err := db.QueryContext(ctx, "SELECT device_ref,os_version,hardware FROM client_profile WHERE project_id=? AND device_ref IN ("+strings.Repeat("?,", len(refs)-1)+"?)", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]Snapshot{}
+	for rows.Next() {
+		var ref, hw string
+		var s Snapshot
+		if err = rows.Scan(&ref, &s.OSVersion, &hw); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(hw), &s.Hardware)
+		out[ref] = s
+	}
+	return out, rows.Err()
 }
 
 type Bin struct {

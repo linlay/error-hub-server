@@ -28,6 +28,7 @@ BEGIN
 END;
 CREATE INDEX IF NOT EXISTS desktop_error_by_issue ON desktop_error_event(issue_id, occurred_at);
 CREATE INDEX IF NOT EXISTS desktop_error_by_time ON desktop_error_event(occurred_at);
+CREATE INDEX IF NOT EXISTS desktop_error_by_device ON desktop_error_event(device_hash, occurred_at);
 CREATE TRIGGER IF NOT EXISTS desktop_error_prune_issue AFTER DELETE ON desktop_error_event
 WHEN NOT EXISTS (SELECT 1 FROM desktop_error_event WHERE issue_id = OLD.issue_id)
 BEGIN

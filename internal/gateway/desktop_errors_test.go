@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/linlay/error-hub-server/internal/modules/errors/desktoperrors"
+	"github.com/linlay/error-hub-server/internal/modules/profile"
 )
 
 const (
@@ -63,6 +66,10 @@ func newErrorFixture(t *testing.T) *errorFixture {
 	f.sample = desktoperrors.Report{
 		DeviceID: strings.Repeat("1", 32),
 		Event: desktoperrors.Event{
+			DeviceRef: func() string {
+				sum := sha256.Sum256([]byte(strings.Repeat("1", 32)))
+				return hex.EncodeToString(sum[:])
+			}(),
 			AuthMode: "anonymous", Host: "desktop", EventID: fmt.Sprintf("%032x", 1),
 			OccurredAt: f.now.UnixMilli(), Version: "0.5.83", BuildID: "11111111-2222-4333-8444-555555555555",
 			OS: "win32", Arch: "x64", Process: "main", Module: "updates", Action: "verify-package",
@@ -610,5 +617,41 @@ func TestDesktopErrorsClockSkew(t *testing.T) {
 			t.Fatal(d)
 		}
 		f.now = f.now.Add(time.Second)
+	}
+}
+
+func TestDesktopErrorDeviceAssociation(t *testing.T) {
+	f := newErrorFixture(t)
+	for _, id := range []string{"desktop", "webclient"} {
+		if err := f.hub.addProject(Project{ID: id, Name: id, Kind: "client", Enabled: true}, "admin"); err != nil {
+			t.Fatal(err)
+		}
+		f.hub.projects[id].gateway.reportNow = func() time.Time { return f.now }
+	}
+	rep := profile.Report{Channel: "stable", Snapshot: profile.Snapshot{Mode: "desktop_bundled", Version: "0.5.83", OS: "darwin", OSVersion: "15.2", Arch: "arm64", Hardware: profile.Hardware{"cpuCores": float64(10), "memoryGB": float64(32)}}}
+	if err := profile.Save(t.Context(), f.hub.db, "desktop", f.sample.DeviceID, rep, f.now); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"eventId":"%032x","occurredAt":%d,"version":"0.5.83","os":"darwin","arch":"arm64","deploymentMode":"desktop_bundled","buildId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","process":"webclient","error":{"severity":"error","module":"agent-webclient","action":"render","code":"RENDER_FAILED","type":"Error","frames":[]}}`, 9, f.now.UnixMilli())
+	checkDesktopResponse(t, f.request("POST", collectPath, body, "", func(r *http.Request) {
+		r.Header.Set("X-Project-ID", "webclient")
+		r.Header.Set("X-Device-ID", f.sample.DeviceID)
+	}), 204)
+	ref := f.sample.Event.DeviceRef
+	list := func(q string, want int) string {
+		return checkDesktopResponse(t, f.request("GET", issuesPath+q, "", "admin", func(r *http.Request) { r.Header.Set("X-Project-ID", "webclient") }), want)
+	}
+	list("?deviceRef="+strings.ToUpper(ref), 400)
+	list("?deviceRef=bad", 400)
+	var empty, matched desktoperrors.Page
+	_ = json.Unmarshal([]byte(list("?deviceRef="+strings.Repeat("a", 64), 200)), &empty)
+	_ = json.Unmarshal([]byte(list("?deviceRef="+ref, 200)), &matched)
+	if empty.Total != 0 || matched.Total != 1 {
+		t.Fatal(empty, matched)
+	}
+	var detail desktoperrors.Detail
+	_ = json.Unmarshal([]byte(list("/"+matched.Items[0].ID, 200)), &detail)
+	if len(detail.Events) != 1 || detail.Events[0].DeviceRef != ref || detail.Events[0].OSVersion != "15.2" || detail.Events[0].Hardware["cpuCores"] != float64(10) {
+		t.Fatal(detail)
 	}
 }
